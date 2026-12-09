@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Auto-Apply</title>
+<style>
+  :root { --bg:#f4f6fb; --card:#fff; --ink:#1b2333; --muted:#667085; --line:#e4e7ee; --brand:#2f5bea; --ok:#14804a; --warn:#b54708; --bad:#c0262d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--ink); color:#fff; padding:14px 24px; display:flex; align-items:center; gap:16px; }
+  header h1 { font-size:18px; margin:0; font-weight:650; }
+  header .pill { margin-left:auto; font-size:12px; opacity:.85; }
+  nav { display:flex; gap:4px; padding:0 24px; background:#fff; border-bottom:1px solid var(--line); }
+  nav button { border:0; background:none; padding:12px 14px; font:inherit; color:var(--muted); cursor:pointer; border-bottom:2px solid transparent; }
+  nav button.on { color:var(--ink); border-color:var(--brand); font-weight:600; }
+  main { padding:20px 24px; max-width:1200px; margin:auto; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
+  .card h2 { font-size:15px; margin:0 0 12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px,1fr)); gap:12px 16px; }
+  label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
+  input, textarea, select { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:7px; font:inherit; background:#fff; }
+  textarea { min-height:120px; resize:vertical; }
+  .btn { border:1px solid var(--line); background:#fff; padding:8px 14px; border-radius:7px; cursor:pointer; font:inherit; }
+  .btn.primary { background:var(--brand); border-color:var(--brand); color:#fff; font-weight:600; }
+  .btn.small { padding:4px 10px; font-size:12px; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  .chip { background:#eef2ff; color:#2d3f99; border-radius:999px; padding:3px 6px 3px 10px; display:flex; gap:6px; align-items:center; }
+  .chip button { border:0; background:none; cursor:pointer; color:inherit; font-size:14px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  td a { color:var(--brand); text-decoration:none; }
+  .st { font-size:12px; padding:2px 8px; border-radius:999px; white-space:nowrap; }
+  .st.new{background:#f2f4f7;color:#475467} .st.queued,.st.applying{background:#eef2ff;color:#2d3f99}
+  .st.applied{background:#e7f6ec;color:var(--ok)} .st.ready_for_review{background:#fff4e5;color:var(--warn)}
+  .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.skipped{background:#f2f4f7;color:#98a2b3}
+  .portal { font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; }
+  .portal.seek{background:#fde8f1;color:#c4126d} .portal.linkedin{background:#e6f0fa;color:#0a66c2}
+  .q { font-size:12px; color:var(--warn); margin-top:4px; }
+  #log { background:#0f1522; color:#cfe3ff; font:12px/1.5 ui-monospace, Consolas, monospace; padding:12px; border-radius:8px; height:220px; overflow:auto; white-space:pre-wrap; }
+  .muted { color:var(--muted); font-size:12px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .tab { display:none; } .tab.on { display:block; }
+  .switch { display:flex; gap:8px; align-items:center; }
+  .switch input { width:auto; }
+  .qa { display:grid; grid-template-columns:1fr 2fr auto; gap:8px; margin-bottom:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Job Auto-Apply</h1>
+  <span id="busy" class="pill"></span>
+  <span id="today" class="pill"></span>
+</header>
+<nav>
+  <button data-tab="jobs" class="on">Jobs</button>
+  <button data-tab="profile">My details</button>
+  <button data-tab="settings">Search &amp; location</button>
+  <button data-tab="accounts">Accounts</button>
+</nav>
+<main>
+
+<!-- JOBS -->
+<section id="jobs" class="tab on">
+  <div class="card">
+    <div class="row">
+      <button class="btn primary" onclick="findJobs()">Find jobs</button>
+      <button class="btn" onclick="applySelected()">Apply to selected</button>
+      <select id="filter" onchange="renderJobs()" style="width:auto">
+        <option value="">All statuses</option><option value="new">New</option>
+        <option value="ready_for_review">Ready for review</option><option value="needs_input">Needs your input</option>
+        <option value="applied">Applied</option><option value="error">Error</option>
+      </select>
+      <select id="pfilter" onchange="renderJobs()" style="width:auto">
+        <option value="">Seek + LinkedIn</option><option value="seek">Seek</option><option value="linkedin">LinkedIn</option>
+      </select>
+      <input id="q" placeholder="Filter by title / company…" oninput="renderJobs()" style="width:220px">
+      <button class="btn small" onclick="clearJobs()" title="Remove jobs you haven't applied to">Clear list</button>
+    </div>
+    <p class="muted" id="hint"></p>
+  </div>
+  <div class="card" style="padding:0">
+    <table>
+      <thead><tr><th style="width:28px"><input type="checkbox" onclick="toggleAll(this)"></th><th>Job</th><th>Location</th><th>Status</th><th style="width:220px"></th></tr></thead>
+      <tbody id="jobrows"><tr><td colspan="5" class="muted" style="padding:20px">No jobs yet — set keywords &amp; location, then press <b>Find jobs</b>.</td></tr></tbody>
+    </table>
+  </div>
+  <div class="card"><h2>Bot activity</h2><div id="log"></div></div>
+</section>
+
+<!-- PROFILE -->
+<section id="profile" class="tab">
+  <div class="card"><h2>About you</h2><div class="grid" id="pf-basic"></div></div>
+  <div class="card"><h2>Standard answers</h2><div class="grid" id="pf-answers"></div></div>
+  <div class="card">
+    <h2>Cover letter</h2>
+    <p class="muted">You can use {job_title}, {company}, {first_name}, {last_name} — they're replaced for each job.</p>
+    <textarea id="cover_letter" style="min-height:220px"></textarea>
+    <h2 style="margin-top:14px">Short summary / about me</h2>
+    <textarea id="summary"></textarea>
+  </div>
+  <div class="card">
+    <h2>Extra questions</h2>
+    <p class="muted">If an application question contains the words on the left, the bot answers with the text on the right. Questions the bot couldn't answer show up on the Jobs tab — add them here.</p>
+    <div id="qa"></div>
+    <button class="btn small" onclick="addQA()">+ Add answer</button>
+  </div>
+  <button class="btn primary" onclick="saveProfile()">Save my details</button> <span id="pf-saved" class="ok"></span>
+</section>
+
+<!-- SETTINGS -->
+<section id="settings" class="tab">
+  <div class="card">
+    <h2>What jobs?</h2>
+    <label>Keywords (job title, skills)</label>
+    <input id="keywords" placeholder="e.g. Customer Service, Data Analyst">
+  </div>
+  <div class="card">
+    <h2>Where do you want to work?</h2>
+    <div class="row">
+      <input id="newloc" placeholder="e.g. Sydney NSW, Melbourne VIC, Remote" style="max-width:360px" onkeydown="if(event.key==='Enter')addLoc()">
+      <button class="btn" onclick="addLoc()">Add location</button>
+    </div>
+    <div class="chips" id="locs"></div>
+  </div>
+  <div class="card">
+    <h2>Job sites &amp; behaviour</h2>
+    <div class="switch"><input type="checkbox" id="p_seek"><label for="p_seek" style="margin:0;color:var(--ink)">Search SEEK</label></div>
+    <div class="switch"><input type="checkbox" id="p_linkedin"><label for="p_linkedin" style="margin:0;color:var(--ink)">Search LinkedIn</label></div>
+    <div class="switch"><input type="checkbox" id="easy_apply_only"><label for="easy_apply_only" style="margin:0;color:var(--ink)">LinkedIn: only "Easy Apply" jobs</label></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+    <div class="switch"><input type="checkbox" id="auto_submit"><label for="auto_submit" style="margin:0;color:var(--ink)"><b>Submit automatically</b> (Seek Quick Apply &amp; LinkedIn Easy Apply only)</label></div>
+    <p class="muted">Off = the bot fills everything and stops on the final page so you can check it and press Submit yourself. Company websites are always left for you to submit.</p>
+    <div class="grid" style="margin-top:8px">
+      <div><label>Max applications per day</label><input id="max_per_day" type="number" min="1"></div>
+      <div><label>Result pages per search</label><input id="pages_per_search" type="number" min="1" max="10"></div>
+    </div>
+  </div>
+  <button class="btn primary" onclick="saveSettings()">Save settings</button> <span id="st-saved" class="ok"></span>
+</section>
+
+<!-- ACCOUNTS -->
+<section id="accounts" class="tab">
+  <div class="card">
+    <h2>Login details</h2>
+    <p>Your Seek and LinkedIn passwords live in this file on your computer (never on the website, never uploaded):</p>
+    <p><code id="envpath"></code></p>
+    <p>Open it in Notepad, fill in the lines, save, then come back and press <b>Check</b>.</p>
+    <table style="max-width:520px">
+      <tr><td>SEEK</td><td id="env-seek"></td><td><button class="btn small" onclick="testLogin('seek')">Sign in now</button></td></tr>
+      <tr><td>LinkedIn</td><td id="env-linkedin"></td><td><button class="btn small" onclick="testLogin('linkedin')">Sign in now</button></td></tr>
+    </table>
+    <p><button class="btn" onclick="loadEnv()">Check</button></p>
+    <p class="muted">If a site asks for a verification code or "I'm not a robot", do it in the browser window the bot opens — it waits for you.</p>
+  </div>
+</section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const api = (u, body) => fetch(u, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}).then(r => r.json());
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === b.dataset.tab));
+});
+
+/* ---------- profile ---------- */
+const BASIC = [['first_name','First name'],['last_name','Last name'],['email','Email'],['phone','Phone'],['city','City / suburb'],['postcode','Postcode'],['country','Country'],['linkedin_url','LinkedIn profile URL'],['website','Website / portfolio'],['headline','Current / target job title'],['resume_path','Resume file (full path, e.g. C:\\Users\\me\\Documents\\Resume.pdf)']];
+const ANS = [['years_experience','Years of experience'],['salary_expectation','Salary expectation (e.g. 85000)'],['notice_period','Notice period / start'],['work_rights','Right to work here? (Yes/No)'],['requires_sponsorship','Need visa sponsorship? (Yes/No)'],['drivers_licence','Driver licence? (Yes/No)'],['willing_to_relocate','Willing to relocate? (Yes/No)']];
+let PROFILE = {};
+function field(k, l) { return `<div><label for="${k}">${esc(l)}</label><input id="${k}"></div>`; }
+async function loadProfile() {
+  PROFILE = await api('/api/profile');
+  $('#pf-basic').innerHTML = BASIC.map(([k,l]) => field(k,l)).join('');
+  $('#pf-answers').innerHTML = ANS.map(([k,l]) => field(k,l)).join('');
+  [...BASIC, ...ANS, ['cover_letter'], ['summary']].forEach(([k]) => $('#'+k).value = PROFILE[k] || '');
+  $('#qa').innerHTML = ''; (PROFILE.custom_answers || []).forEach(x => addQA(x.match, x.answer));
+}
+function addQA(m='', a='') {
+  const d = document.createElement('div'); d.className = 'qa';
+  d.innerHTML = `<input placeholder="question contains…" value="${esc(m)}"><input placeholder="answer" value="${esc(a)}"><button class="btn small" onclick="this.parentNode.remove()">✕</button>`;
+  $('#qa').appendChild(d);
+}
+async function saveProfile() {
+  const p = {};
+  [...BASIC, ...ANS, ['cover_letter'], ['summary']].forEach(([k]) => p[k] = $('#'+k).value.trim());
+  p.custom_answers = [...document.querySelectorAll('#qa .qa')].map(d => ({match:d.children[0].value.trim(), answer:d.children[1].value.trim()})).filter(x => x.match);
+  PROFILE = await api('/api/profile', p);
+  $('#pf-saved').textContent = 'Saved ✓'; setTimeout(() => $('#pf-saved').textContent = '', 2000);
+}
+
+/* ---------- settings ---------- */
+let SETTINGS = {};
+async function loadSettings() {
+  SETTINGS = await api('/api/settings');
+  $('#keywords').value = SETTINGS.keywords;
+  $('#p_seek').checked = SETTINGS.portals.seek; $('#p_linkedin').checked = SETTINGS.portals.linkedin;
+  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit;
+  $('#max_per_day').value = SETTINGS.max_per_day; $('#pages_per_search').value = SETTINGS.pages_per_search;
+  renderLocs();
+}
+function renderLocs() {
+  $('#locs').innerHTML = SETTINGS.locations.map((l,i) => `<span class="chip">${esc(l)}<button onclick="SETTINGS.locations.splice(${i},1);renderLocs()">×</button></span>`).join('') || '<span class="muted">No location — searches everywhere.</span>';
+}
+function addLoc() { const v = $('#newloc').value.trim(); if (v) { SETTINGS.locations.push(v); $('#newloc').value=''; renderLocs(); } }
+async function saveSettings() {
+  SETTINGS = await api('/api/settings', { keywords: $('#keywords').value.trim(), locations: SETTINGS.locations,
+    portals: {seek: $('#p_seek').checked, linkedin: $('#p_linkedin').checked}, easy_apply_only: $('#easy_apply_only').checked,
+    auto_submit: $('#auto_submit').checked, max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
+  $('#st-saved').textContent = 'Saved ✓'; setTimeout(() => $('#st-saved').textContent = '', 2000);
+}
+
+/* ---------- accounts ---------- */
+async function loadEnv() {
+  const e = await api('/api/env');
+  $('#envpath').textContent = e.env_path;
+  const mark = ok => ok ? '<span class="ok">✓ filled in</span>' : '<span class="bad">✗ empty</span>';
+  $('#env-seek').innerHTML = mark(e.seek); $('#env-linkedin').innerHTML = mark(e.linkedin);
+  return e;
+}
+function testLogin(p) { api('/api/login/'+p, {}); }
+
+/* ---------- jobs ---------- */
+let JOBS = [];
+const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — press Submit', needs_input:'Needs your input', error:'Error', skipped:'Skipped'};
+async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); }
+function renderJobs() {
+  const f = $('#filter').value, pf = $('#pfilter').value, q = $('#q').value.toLowerCase();
+  const rows = JOBS.filter(j => (!f || j.status === f) && (!pf || j.portal === pf) && (!q || (j.title+' '+j.company).toLowerCase().includes(q)));
+  const checked = new Set([...document.querySelectorAll('.pick:checked')].map(c => c.value));
+  $('#jobrows').innerHTML = rows.map(j => {
+    const tag = j.portal === 'seek' ? 'SEEK' : 'LinkedIn';
+    const easy = j.easy_apply ? ' · <span class="muted">Easy Apply</span>' : '';
+    const qs = (j.unanswered || []).length ? `<div class="q">⚠ ${j.unanswered.map(esc).join('<br>⚠ ')}</div>` : '';
+    const done = j.status === 'applied';
+    return `<tr>
+      <td><input type="checkbox" class="pick" value="${esc(j.id)}" ${checked.has(j.id)?'checked':''} ${done?'disabled':''}></td>
+      <td><span class="portal ${j.portal}">${tag}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a>${easy}<br><span class="muted">${esc(j.company)} ${j.salary ? '· '+esc(j.salary) : ''}</span>${qs}</td>
+      <td>${esc(j.location)}</td>
+      <td><span class="st ${j.status}">${LABEL[j.status] || j.status}</span></td>
+      <td class="row">
+        ${done ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">Apply</button>`}
+        ${['ready_for_review','needs_input','error'].includes(j.status) ? `<button class="btn small" onclick="mark('${esc(j.id)}','applied')">I submitted it</button>` : ''}
+        ${done ? '' : `<button class="btn small" onclick="mark('${esc(j.id)}','skipped')">Skip</button>`}
+      </td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="muted" style="padding:20px">Nothing here.</td></tr>';
+  const n = s => JOBS.filter(j => j.status === s).length;
+  $('#hint').textContent = JOBS.length ? `${JOBS.length} jobs · ${n('applied')} applied · ${n('ready_for_review')} waiting for you to press Submit · ${n('needs_input')} need your input` : '';
+}
+function toggleAll(cb) { document.querySelectorAll('.pick:not(:disabled)').forEach(c => c.checked = cb.checked); }
+async function applyIds(ids) {
+  if (!ids.length) return alert('Tick some jobs first.');
+  if (!(await readyCheck())) return;
+  await api('/api/apply', {ids}); loadJobs();
+}
+function applySelected() { applyIds([...document.querySelectorAll('.pick:checked')].map(c => c.value)); }
+async function mark(id, status) { await api(`/api/jobs/${encodeURIComponent(id)}/status`, {status}); loadJobs(); }
+async function clearJobs() { if (confirm('Remove all jobs you have not applied to from the list?')) { await api('/api/jobs/clear', {}); loadJobs(); } }
+async function readyCheck() {
+  if (!PROFILE.first_name || !PROFILE.email) { alert('Fill in "My details" first (at least name and email).'); return false; }
+  return true;
+}
+async function findJobs() {
+  await loadSettings();
+  if (!SETTINGS.keywords) { alert('Set your keywords in "Search & location" first.'); return; }
+  const e = await loadEnv();
+  if ((SETTINGS.portals.seek && !e.seek) || (SETTINGS.portals.linkedin && !e.linkedin))
+    if (!confirm('Some login details in the .env file are empty. The bot will open the site and wait for you to sign in by hand. Continue?')) return;
+  await api('/api/search', {});
+}
+
+/* ---------- status polling ---------- */
+let lastLog = '';
+async function poll() {
+  try {
+    const s = await api('/api/status');
+    $('#busy').textContent = s.busy ? '⏳ ' + s.busy + (s.queue ? ` (+${s.queue} waiting)` : '') : 'Idle';
+    $('#today').textContent = `Applied today: ${s.applied_today}`;
+    const txt = s.log.join('\n');
+    if (txt !== lastLog) { lastLog = txt; const l = $('#log'); l.textContent = txt; l.scrollTop = l.scrollHeight; loadJobs(); }
+  } catch (e) {}
+}
+loadProfile(); loadSettings(); loadEnv(); loadJobs(); setInterval(poll, 2000); poll();
+</script>
+</body>
+</html>

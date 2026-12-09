@@ -1,0 +1,161 @@
+"""One background thread owns the browser. The website sends it tasks through a queue."""
+import os
+import queue
+import threading
+import time
+import traceback
+from datetime import date, datetime
+from pathlib import Path
+
+from . import store, seek, linkedin
+
+PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
+
+
+class Worker:
+    def __init__(self):
+        self.q = queue.Queue()
+        self.log_lines = []
+        self.busy = ""
+        self._ctx = None
+        self._pw = None
+        self.logged_in = {"seek": False, "linkedin": False}
+        threading.Thread(target=self._run, daemon=True).start()
+
+    # ── logging ─────────────────────────────────────────────
+    def log(self, msg):
+        line = f"{datetime.now():%H:%M:%S}  {msg}"
+        print(line, flush=True)
+        self.log_lines.append(line)
+        del self.log_lines[:-400]
+
+    # ── public API (called from Flask) ──────────────────────
+    def submit(self, kind, **kw):
+        self.q.put((kind, kw))
+        return self.q.qsize()
+
+    # ── browser ─────────────────────────────────────────────
+    def _context(self):
+        if self._ctx is not None:
+            try:
+                self._ctx.pages  # still alive?
+                return self._ctx
+            except Exception:
+                self._ctx = None
+        from playwright.sync_api import sync_playwright
+        if self._pw is None:
+            self._pw = sync_playwright().start()
+        headless = os.getenv("HEADLESS", "false").lower() in ("1", "true", "yes")
+        kw = dict(user_data_dir=str(PROFILE_DIR), headless=headless, viewport=None,
+                  args=["--start-maximized", "--disable-blink-features=AutomationControlled"])
+        if os.getenv("CHROME_PATH"):
+            kw["executable_path"] = os.getenv("CHROME_PATH")
+        try:
+            self._ctx = self._pw.chromium.launch_persistent_context(channel="chrome", **kw)
+        except Exception:
+            self._ctx = self._pw.chromium.launch_persistent_context(**kw)
+        self._ctx.set_default_timeout(20000)
+        self.log("Browser started (your sign-ins are remembered in data/browser_profile).")
+        return self._ctx
+
+    def _page(self):
+        ctx = self._context()
+        return ctx.pages[0] if ctx.pages else ctx.new_page()
+
+    def _ensure_login(self, portal):
+        if self.logged_in.get(portal):
+            return True
+        mod = seek if portal == "seek" else linkedin
+        ok = mod.login(self._page(), self.log)
+        self.logged_in[portal] = ok
+        return ok
+
+    # ── main loop ───────────────────────────────────────────
+    def _run(self):
+        while True:
+            kind, kw = self.q.get()
+            try:
+                if kind == "login":
+                    self.busy = f"Signing in to {kw['portal']}"
+                    self.logged_in[kw["portal"]] = False
+                    self._ensure_login(kw["portal"])
+                elif kind == "search":
+                    self._search()
+                elif kind == "apply":
+                    self._apply(kw["job_id"])
+            except Exception as e:
+                self.log(f"✖ {kind} failed: {e}")
+                traceback.print_exc()
+            finally:
+                self.busy = "" if self.q.empty() else self.busy
+
+    def _search(self):
+        s = store.get_settings()
+        if not s["keywords"].strip():
+            self.log("Add job keywords in Settings first.")
+            return
+        locations = [l.strip() for l in s["locations"] if l.strip()] or [""]
+        total = 0
+        for portal in ("seek", "linkedin"):
+            if not s["portals"].get(portal):
+                continue
+            self.busy = f"Searching {portal}"
+            if not self._ensure_login(portal):
+                self.log(f"Skipping {portal}: not signed in.")
+                continue
+            for loc in locations:
+                page = self._page()
+                if portal == "seek":
+                    jobs = seek.search(page, s["keywords"], loc, int(s["pages_per_search"]), self.log)
+                else:
+                    jobs = linkedin.search(page, s["keywords"], loc, int(s["pages_per_search"]),
+                                           s["easy_apply_only"], self.log)
+                total += store.upsert_jobs(jobs)
+        self.log(f"Search finished — {total} new jobs added.")
+
+    def _apply(self, job_id):
+        job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
+        if not job:
+            return
+        s, profile = store.get_settings(), store.get_profile()
+        if store.applied_today() >= int(s["max_per_day"]):
+            self.log(f"Daily limit of {s['max_per_day']} applications reached — skipping {job['title']}.")
+            return
+        if profile.get("resume_path") and not Path(profile["resume_path"]).exists():
+            self.log(f"⚠ Resume file not found: {profile['resume_path']}")
+        self.busy = f"Applying: {job['title']} @ {job['company']}"
+        self.log(f"→ Applying to {job['title']} — {job['company']} ({job['portal']})")
+        store.update_job(job_id, status="applying")
+        if not self._ensure_login(job["portal"]):
+            store.update_job(job_id, status="error", note="Not signed in")
+            return
+        ctx = self._context()
+        page = ctx.new_page()  # own tab, so half-done applications stay open for you
+        mod = seek if job["portal"] == "seek" else linkedin
+        try:
+            status, unanswered, final_page = mod.apply(page, ctx, job, profile, bool(s["auto_submit"]), self.log)
+        except Exception as e:
+            status, unanswered, final_page = "error", [f"{e.__class__.__name__}: {str(e)[:120]}"], page
+        fields = {"status": status, "unanswered": unanswered, "updated": time.strftime("%Y-%m-%d %H:%M")}
+        if status == "applied":
+            fields["applied_on"] = date.today().isoformat()
+            try:
+                page.close()
+                if final_page is not page:
+                    final_page.close()
+            except Exception:
+                pass
+        store.update_job(job_id, **fields)
+        if unanswered:
+            self.log("  needs your answer: " + "; ".join(unanswered[:6]))
+        self.log(f"   status: {status}")
+
+
+WORKER = None
+
+
+def get_worker():
+    global WORKER
+    if WORKER is None:
+        WORKER = Worker()
+    return WORKER

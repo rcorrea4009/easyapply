@@ -1,0 +1,144 @@
+"""Tiny JSON-file storage for profile, settings, jobs and the application log."""
+import json
+import threading
+from datetime import date
+from pathlib import Path
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+DATA.mkdir(exist_ok=True)
+_lock = threading.Lock()
+
+DEFAULT_PROFILE = {
+    "first_name": "",
+    "last_name": "",
+    "email": "",
+    "phone": "",
+    "city": "",
+    "postcode": "",
+    "country": "Australia",
+    "linkedin_url": "",
+    "website": "",
+    "resume_path": "",
+    "headline": "",
+    "summary": "",
+    "cover_letter": (
+        "Dear Hiring Manager,\n\nI am excited to apply for the {job_title} role at {company}. "
+        "...\n\nKind regards,\n{first_name} {last_name}"
+    ),
+    "years_experience": "3",
+    "salary_expectation": "",
+    "notice_period": "2 weeks",
+    "work_rights": "Yes",
+    "requires_sponsorship": "No",
+    "drivers_licence": "Yes",
+    "willing_to_relocate": "No",
+    # Extra question -> answer pairs. If a question contains `match`, `answer` is used.
+    "custom_answers": [],
+}
+
+DEFAULT_SETTINGS = {
+    "keywords": "",
+    "locations": ["Sydney NSW"],
+    "portals": {"seek": True, "linkedin": True},
+    "easy_apply_only": False,
+    "auto_submit": False,
+    "max_per_day": 25,
+    "pages_per_search": 2,
+}
+
+
+def _read(name, default):
+    p = DATA / name
+    if not p.exists():
+        return json.loads(json.dumps(default))
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return json.loads(json.dumps(default))
+    if isinstance(default, dict):
+        merged = json.loads(json.dumps(default))
+        merged.update(data)
+        return merged
+    return data
+
+
+def _write(name, data):
+    p = DATA / name
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+
+
+def get_profile():
+    with _lock:
+        return _read("profile.json", DEFAULT_PROFILE)
+
+
+def save_profile(data):
+    with _lock:
+        cur = _read("profile.json", DEFAULT_PROFILE)
+        cur.update({k: v for k, v in data.items() if k in DEFAULT_PROFILE})
+        _write("profile.json", cur)
+        return cur
+
+
+def get_settings():
+    with _lock:
+        return _read("settings.json", DEFAULT_SETTINGS)
+
+
+def save_settings(data):
+    with _lock:
+        cur = _read("settings.json", DEFAULT_SETTINGS)
+        cur.update({k: v for k, v in data.items() if k in DEFAULT_SETTINGS})
+        _write("settings.json", cur)
+        return cur
+
+
+def get_jobs():
+    with _lock:
+        return _read("jobs.json", [])
+
+
+def upsert_jobs(new_jobs):
+    """Add newly found jobs; keep status of ones we already know."""
+    with _lock:
+        jobs = _read("jobs.json", [])
+        known = {j["id"]: j for j in jobs}
+        added = 0
+        for j in new_jobs:
+            if j["id"] in known:
+                for k in ("title", "company", "location", "easy_apply"):
+                    if j.get(k):
+                        known[j["id"]][k] = j[k]
+            else:
+                j.setdefault("status", "new")
+                jobs.append(j)
+                known[j["id"]] = j
+                added += 1
+        _write("jobs.json", jobs)
+        return added
+
+
+def update_job(job_id, **fields):
+    with _lock:
+        jobs = _read("jobs.json", [])
+        for j in jobs:
+            if j["id"] == job_id:
+                j.update(fields)
+        _write("jobs.json", jobs)
+
+
+def clear_jobs(keep_applied=True):
+    with _lock:
+        jobs = _read("jobs.json", [])
+        if keep_applied:
+            jobs = [j for j in jobs if j.get("status") in ("applied", "ready_for_review")]
+        else:
+            jobs = []
+        _write("jobs.json", jobs)
+
+
+def applied_today():
+    today = date.today().isoformat()
+    return sum(1 for j in get_jobs() if j.get("status") == "applied" and j.get("applied_on") == today)
