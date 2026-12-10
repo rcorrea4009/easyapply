@@ -72,6 +72,75 @@ def wait_for_human(page, is_done, log, what, timeout=300):
     return False
 
 
+_APPLY_EXACT = (r"^(apply( now| online| here| for this (job|role|position))?|start (your )?application|"
+                r"i'?m interested|begin application)$")
+_APPLY_WORD = re.compile(r"\bapply\b", re.I)
+_APPLY_SKIP = re.compile(r"with (seek|linkedin|indeed)|how to apply|apply filter|job alert|applied", re.I)
+
+
+def _looks_like_form(page):
+    """True when the application form itself is already showing (not just the job description)."""
+    return page.locator("input[type=file], input[autocomplete=given-name], input[name*=first i], "
+                        "input[id*=first i], input[name*=fname i]").count() > 0
+
+
+def dismiss_cookie_banner(page, log=print):
+    """Close a cookie banner so it can't cover buttons. Picks the least-tracking choice offered."""
+    for rx in (r"^(reject( all)?|decline( all)?|(accept )?(only )?(necessary|essential)( cookies)?( only)?)$",
+               r"^(accept( all)?( cookies)?|allow( all)?( cookies)?|i agree|agree|got it|ok)$"):
+        for root in (page.locator("[id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], "
+                                  "[aria-label*=cookie i], [role=dialog]"),):
+            for i in range(min(root.count(), 5)):
+                try:
+                    if root.nth(i).is_visible() and click_text(root.nth(i), rx, roles=("button", "link")):
+                        log("  closed the cookie banner")
+                        page.wait_for_timeout(800)
+                        return True
+                except Exception:
+                    pass
+    return False
+
+
+def click_apply_button(page, log=print):
+    """On a company job page that shows the description first, click its own Apply button.
+    Returns the page the application form opened on (same tab or a new one)."""
+    if _looks_like_form(page):
+        return page
+    dismiss_cookie_banner(page, log)
+    before = len(page.context.pages)
+    clicked = click_text(page, _APPLY_EXACT)
+    if not clicked:
+        # Fall back to any visible button/link with the word "apply" on it, e.g. "Apply for This Job".
+        cands = page.locator("button, a, [role=button], input[type=submit], input[type=button]").filter(has_text=_APPLY_WORD)
+        inputs = page.locator("input[type=submit][value*=apply i], input[type=button][value*=apply i]")
+        for loc in (cands, inputs):
+            for i in range(min(loc.count(), 15)):
+                item = loc.nth(i)
+                try:
+                    name = ((item.inner_text() or "") or (item.get_attribute("value") or "")).strip()
+                    if len(name) > 40 or _APPLY_SKIP.search(name) or not item.is_visible():
+                        continue
+                    item.click()
+                    clicked = True
+                    break
+                except Exception:
+                    pass
+            if clicked:
+                break
+    if not clicked:
+        return page
+    log("  clicked the company's Apply button")
+    page.wait_for_timeout(3500)
+    if len(page.context.pages) > before:
+        page = page.context.pages[-1]
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=30000)
+        except Exception:
+            pass
+        page.wait_for_timeout(2000)
+    return page
+
+
 def open_external(page, context, click_fn, log):
     """Click the job board's Apply button and return the company's page (new tab or same tab)."""
     before = len(context.pages)
@@ -256,15 +325,7 @@ def apply_external(page, profile, job, auto_submit, log):
     page.wait_for_timeout(2500)
     log(f"  company site: {page.url[:90]}")
     # Many career pages show the job first with their own "Apply" button.
-    if page.locator("input:visible, textarea:visible").count() < 3:
-        before = len(page.context.pages)
-        if click_text(page, r"^(apply( now| online| here| for this (job|role|position))?|start (your )?application|"
-                            r"i'?m interested|begin application)$"):
-            page.wait_for_timeout(3500)
-            if len(page.context.pages) > before:
-                page = page.context.pages[-1]
-                page.wait_for_load_state("domcontentloaded")
-                page.wait_for_timeout(2000)
+    page = click_apply_button(page, log)
     profile = dict(profile, _portal=profile.get("_portal"))
     unanswered = []
     tried_account = False
@@ -277,10 +338,9 @@ def apply_external(page, profile, job, auto_submit, log):
             if result != "ok":
                 return "needs_input", [msg], page
             page.wait_for_timeout(2000)
-            if page.locator("input:visible, textarea:visible").count() < 3:
-                click_text(page, r"^(apply( now| online| here| for this (job|role|position))?|start (your )?application|"
-                                 r"continue( (your|my) application)?|begin application)$")
+            if not _looks_like_form(page) and click_text(page, r"^continue( (your|my) application)?$"):
                 page.wait_for_timeout(3000)
+            page = click_apply_button(page, log)
             continue
         unanswered = fill_fields(page, profile, job, log=log)
         tick_required_consents(page, log)
@@ -317,10 +377,7 @@ def fill_external(page, profile, job, log):
     page.wait_for_timeout(2500)
     log(f"  external site: {page.url[:90]}")
     # Many career pages show the description first with another "Apply" button.
-    n_inputs = page.locator("input:visible, textarea:visible").count()
-    if n_inputs < 3:
-        if click_text(page, r"^(apply( now| for this (job|role|position))?|start (your )?application|i'?m interested)$"):
-            page.wait_for_timeout(3000)
+    page = click_apply_button(page, log)
     unanswered = fill_fields(page, profile, job, log=log)
     if re.search(r"sign ?in|log ?in|create (an )?account|register", page.content()[:200000], re.I) and \
             page.locator("input[type=password]:visible").count():

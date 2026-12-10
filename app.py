@@ -73,6 +73,7 @@ def search():
 
 @app.get("/api/jobs")
 def jobs():
+    store.prune_applied()
     return jsonify(store.get_jobs())
 
 

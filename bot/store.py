@@ -119,13 +119,33 @@ def get_jobs():
         return _read("jobs.json", [])
 
 
+def prune_applied():
+    """Move jobs applied to before today out of the list and into applied_history.json.
+    The history is kept so a later search doesn't add (and apply to) the same job again."""
+    today = date.today().isoformat()
+    with _lock:
+        jobs = _read("jobs.json", [])
+        old = [j for j in jobs if j.get("status") == "applied" and (j.get("applied_on") or today) < today]
+        if not old:
+            return 0
+        history = _read("applied_history.json", {})
+        for j in old:
+            history[j["id"]] = {k: j.get(k, "") for k in ("title", "company", "location", "portal", "url", "applied_on")}
+        _write("applied_history.json", history)
+        _write("jobs.json", [j for j in jobs if j not in old])
+        return len(old)
+
+
 def upsert_jobs(new_jobs):
-    """Add newly found jobs; keep status of ones we already know."""
+    """Add newly found jobs; keep status of ones we already know; skip ones applied to on an earlier day."""
     with _lock:
         jobs = _read("jobs.json", [])
         known = {j["id"]: j for j in jobs}
+        history = _read("applied_history.json", {})
         added = 0
         for j in new_jobs:
+            if j["id"] in history:
+                continue
             if j["id"] in known:
                 for k in ("title", "company", "location", "easy_apply"):
                     if j.get(k):
