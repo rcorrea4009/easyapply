@@ -40,6 +40,9 @@
   .portal { font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; }
   .portal.seek{background:#fde8f1;color:#c4126d} .portal.linkedin{background:#e6f0fa;color:#0a66c2}
   .q { font-size:12px; color:var(--warn); margin-top:4px; }
+  .qbox { margin-top:6px; padding:8px 10px; background:#fffaf2; border:1px solid #f5dfbf; border-radius:8px; }
+  .qrow { display:grid; grid-template-columns:1fr 200px; gap:8px; align-items:center; margin-bottom:4px; }
+  .qa-in { padding:5px 8px; font-size:12px; }
   #log { background:#0f1522; color:#cfe3ff; font:12px/1.5 ui-monospace, Consolas, monospace; padding:12px; border-radius:8px; height:220px; overflow:auto; white-space:pre-wrap; }
   .muted { color:var(--muted); font-size:12px; }
   .ok { color:var(--ok); } .bad { color:var(--bad); }
@@ -166,6 +169,7 @@
   </div>
 </section>
 </main>
+<datalist id="yn"><option value="Yes"><option value="No"></datalist>
 <div id="review" style="display:none;position:fixed;inset:0;background:rgba(15,21,34,.45);z-index:9;overflow:auto">
   <div class="card" style="max-width:900px;margin:30px auto">
     <div class="row"><h2 id="r-title" style="margin:0">Check before sending</h2><button class="btn small" style="margin-left:auto" onclick="$('#review').style.display='none'">Close</button></div>
@@ -269,7 +273,24 @@ function renderJobs() {
   $('#jobrows').innerHTML = rows.map(j => {
     const tag = j.portal === 'seek' ? 'SEEK' : 'LinkedIn';
     const easy = j.easy_apply ? ' · <span class="muted">Easy Apply</span>' : '';
-    const qs = (j.unanswered || []).length ? `<div class="q">⚠ ${j.unanswered.map(esc).join('<br>⚠ ')}</div>` : '';
+    const qlist = (j.unanswered || []);
+    const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|applies on|this site|\w+error)/i.test(q);
+    const asks = qlist.filter(isQuestion), notes = qlist.filter(q => !isQuestion(q));
+    let qs = notes.length ? `<div class="q">⚠ ${notes.map(esc).join('<br>⚠ ')}</div>` : '';
+    if (asks.length && ['needs_input','error'].includes(j.status)) {
+      qs += `<div class="qbox" data-id="${esc(j.id)}">` + asks.map(q => `
+          <div class="qrow"><span class="q">⚠ ${esc(q)}</span>
+          <input class="qa-in" data-q="${esc(q)}" list="yn" placeholder="Your answer (e.g. Yes / No)"></div>`).join('') +
+        `<div class="row" style="margin-top:6px">
+           <button class="btn primary small" onclick="saveAnswers('${esc(j.id)}')">Save &amp; try again</button>
+           <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
+           <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open on ${j.portal === 'seek' ? 'SEEK' : 'LinkedIn'}</a>
+         </div><div class="muted">Your answers are saved for future applications too (My details → Extra questions).</div></div>`;
+    } else if (['needs_input','error'].includes(j.status)) {
+      qs += `<div class="row" style="margin-top:6px">
+           <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
+           <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open on ${j.portal === 'seek' ? 'SEEK' : 'LinkedIn'}</a></div>`;
+    }
     const done = j.status === 'applied';
     return `<tr>
       <td><input type="checkbox" class="pick" value="${esc(j.id)}" ${checked.has(j.id)?'checked':''} ${done?'disabled':''}></td>
@@ -309,6 +330,16 @@ async function findJobs() {
     if (!confirm('Some login details in the .env file are empty. The bot will open the site and wait for you to sign in by hand. Continue?')) return;
   await api('/api/search', {});
 }
+
+/* ---------- answering questions ---------- */
+async function saveAnswers(id) {
+  const box = document.querySelector(`.qbox[data-id="${CSS.escape(id)}"]`);
+  const answers = {};
+  box.querySelectorAll('.qa-in').forEach(i => { if (i.value.trim()) answers[i.dataset.q] = i.value.trim(); });
+  if (!Object.keys(answers).length) return alert('Type at least one answer first.');
+  await api('/api/answers', {answers, retry_id: id}); await loadProfile(); loadJobs();
+}
+async function finishMyself(id) { await api('/api/finish/' + encodeURIComponent(id), {}); }
 
 /* ---------- review & submit ---------- */
 let RID = null;
@@ -354,7 +385,8 @@ async function poll() {
     $('#busy').textContent = s.busy ? '⏳ ' + s.busy + (s.queue ? ` (+${s.queue} waiting)` : '') : 'Idle';
     $('#today').textContent = `Applied today: ${s.applied_today}`;
     const txt = s.log.join('\n');
-    if (txt !== lastLog) { lastLog = txt; const l = $('#log'); l.textContent = txt; l.scrollTop = l.scrollHeight; loadJobs(); }
+    const typing = document.activeElement && document.activeElement.classList.contains('qa-in');
+    if (txt !== lastLog && !typing) { lastLog = txt; const l = $('#log'); l.textContent = txt; l.scrollTop = l.scrollHeight; loadJobs(); }
   } catch (e) {}
 }
 loadProfile(); loadSettings(); loadEnv(); loadJobs(); setInterval(poll, 2000); poll();

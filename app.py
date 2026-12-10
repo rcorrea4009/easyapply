@@ -87,6 +87,31 @@ def submit(job_id):
     return jsonify(ok=True)
 
 
+@app.post("/api/finish/<job_id>")
+def finish(job_id):
+    get_worker().submit("finish", job_id=job_id)
+    return jsonify(ok=True)
+
+
+@app.post("/api/answers")
+def answers():
+    """Save answers typed next to the questions, then retry the job."""
+    body = request.json or {}
+    prof = store.get_profile()
+    qa = prof.get("custom_answers") or []
+    for q, a in (body.get("answers") or {}).items():
+        q, a = q.strip(), a.strip()
+        if not q or not a:
+            continue
+        qa = [x for x in qa if x.get("match", "").lower() != q.lower()]
+        qa.append({"match": q, "answer": a})
+    store.save_profile({"custom_answers": qa})
+    if body.get("retry_id"):
+        store.update_job(body["retry_id"], status="queued")
+        get_worker().submit("apply", job_id=body["retry_id"])
+    return jsonify(ok=True, count=len(qa))
+
+
 @app.post("/api/jobs/<job_id>/status")
 def set_status(job_id):
     st = (request.json or {}).get("status", "new")

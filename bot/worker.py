@@ -23,6 +23,7 @@ class Worker:
         self._visible = False      # True only while a site needs you to sign in
         self._bad_key = None       # Claude key that was rejected (so we stop retrying it)
         self.review_pages = {}     # job_id -> filled-in page waiting for your OK
+        self._show_browser = None  # visible window for "Finish it myself"
         self.logged_in = {"seek": False, "linkedin": False}
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -145,6 +146,7 @@ class Worker:
     def _run(self):
         while True:
             kind, kw = self.q.get()
+            self.busy = self.busy or "Working…"
             try:
                 if kind == "login":
                     self.busy = f"Signing in to {kw['portal']}"
@@ -156,6 +158,8 @@ class Worker:
                     self._apply(kw["job_id"])
                 elif kind == "submit":
                     self._submit(kw["job_id"])
+                elif kind == "finish":
+                    self._finish_visible(kw["job_id"])
                 elif kind == "tailor":
                     job = next((j for j in store.get_jobs() if j["id"] == kw["job_id"]), None)
                     if job:
@@ -255,6 +259,11 @@ class Worker:
                     final_page.close()
             except Exception:
                 pass
+        if status != "applied":
+            try:
+                fields["stop_url"] = final_page.url
+            except Exception:
+                pass
         if status == "ready_for_review":
             self.review_pages[job_id] = final_page
             try:
@@ -298,6 +307,47 @@ class Worker:
         # The filled-in form is gone (app restarted etc.) – fill it again and submit straight away.
         self.log("  re-filling the form and submitting…")
         self._apply(job_id, submit_now=True)
+
+
+    def _finish_visible(self, job_id):
+        """Open a visible Chrome window, fill the application again and stop where you need to take over."""
+        job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
+        if not job:
+            return
+        self.busy = f"Opening {job['title']} for you"
+        if not self._ensure_login(job["portal"]):
+            return
+        state = self._context().storage_state()          # your sign-ins, copied to the new window
+        if self._show_browser is None or not self._show_browser.is_connected():
+            kw = dict(headless=False, args=["--start-maximized"])
+            if os.getenv("CHROME_PATH"):
+                kw["executable_path"] = os.getenv("CHROME_PATH")
+            try:
+                self._show_browser = self._pw.chromium.launch(channel="chrome", **kw)
+            except Exception:
+                self._show_browser = self._pw.chromium.launch(**kw)
+        vctx = self._show_browser.new_context(storage_state=state, no_viewport=True)
+        page = vctx.new_page()
+        profile = store.get_profile()
+        d = tailor.load(job_id)
+        if d and job.get("docs_ready"):
+            cv, cl = tailor.render(self._pdf_browser(), job, d, profile)
+            profile = dict(profile, resume_path=str(cv), cover_letter_path=str(cl),
+                           cover_letter=d["cover_letter"], _tailored=True)
+        mod = seek if job["portal"] == "seek" else linkedin
+        self.log(f"→ Opening {job['title']} in a Chrome window — answer what's left and press Submit there.")
+        try:
+            status, unanswered, _ = mod.apply(page, vctx, job, profile, False, self.log, background=False)
+            if unanswered:
+                self.log("  still needs: " + "; ".join(unanswered[:6]))
+            self.log(f"  stopped at: {status}")
+        except Exception as e:
+            self.log(f"  stopped early ({str(e).splitlines()[0][:100]}) — carry on in the window.")
+        try:
+            page.bring_to_front()
+        except Exception:
+            pass
+        self.log("  When you've submitted it, click “I submitted it” on the Jobs tab.")
 
 
 WORKER = None
