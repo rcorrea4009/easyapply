@@ -78,6 +78,18 @@ def search(page, keywords, location, pages, easy_only, log):
     return jobs
 
 
+def get_description(page, job):
+    page.goto(job["url"], wait_until="domcontentloaded")
+    page.wait_for_timeout(3000)
+    try:
+        click_text(page, r"^(see more|show more)$", roles=("button",))
+    except Exception:
+        pass
+    loc = page.locator("#job-details, .jobs-description__content, .jobs-box__html-content, .jobs-description")
+    text = loc.first.inner_text() if loc.count() else page.locator("main, body").first.inner_text()
+    return text.strip()
+
+
 def _apply_button(page):
     return page.locator("button.jobs-apply-button, a.jobs-apply-button, "
                         ".jobs-apply-button--top-card button, .jobs-s-apply button").first

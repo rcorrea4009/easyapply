@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, abort, jsonify, render_template, request, send_from_directory
 
 HERE = Path(__file__).resolve().parent
 ENV = HERE / ".env"
@@ -14,7 +14,7 @@ if not ENV.exists():
     shutil.copy(HERE / ".env.example", ENV)
 load_dotenv(ENV, override=True)
 
-from bot import store  # noqa: E402
+from bot import store, tailor  # noqa: E402
 from bot.worker import get_worker  # noqa: E402
 
 app = Flask(__name__)
@@ -47,6 +47,7 @@ def env_status():
         "env_path": str(ENV),
         "seek": has("SEEK_EMAIL") and has("SEEK_PASSWORD"),
         "linkedin": has("LINKEDIN_EMAIL") and has("LINKEDIN_PASSWORD"),
+        "claude": has("ANTHROPIC_API_KEY"),
     })
 
 
@@ -91,6 +92,38 @@ def set_status(job_id):
 def clear():
     store.clear_jobs(keep_applied=True)
     return jsonify(ok=True)
+
+
+@app.post("/api/tailor")
+def tailor_jobs():
+    load_dotenv(ENV, override=True)
+    body = request.json or {}
+    for i in body.get("ids", []):
+        get_worker().submit("tailor", job_id=i, force=bool(body.get("force")))
+    return jsonify(ok=True)
+
+
+@app.route("/api/docs/<job_id>", methods=["GET", "POST"])
+def docs(job_id):
+    d = tailor.load(job_id)
+    if d is None:
+        return jsonify(ready=False)
+    folder = tailor.job_dir(job_id)
+    if request.method == "POST":
+        d["cover_letter"] = (request.json or {}).get("cover_letter", d["cover_letter"])
+        (folder / "documents.json").write_text(__import__("json").dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
+        get_worker().submit("rerender", job_id=job_id)
+    files = sorted(p.name for p in folder.glob("*.pdf"))
+    return jsonify(ready=True, cover_letter=d["cover_letter"], match_notes=d.get("match_notes", ""),
+                   files=files, folder=str(folder))
+
+
+@app.get("/files/<job_id>/<name>")
+def doc_file(job_id, name):
+    folder = tailor.job_dir(job_id)
+    if not (folder / name).is_file():
+        abort(404)
+    return send_from_directory(folder, name)
 
 
 @app.get("/api/status")

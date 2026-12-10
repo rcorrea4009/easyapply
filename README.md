@@ -22,6 +22,16 @@ The bot opens a real Chrome window. If a site asks for a code or a captcha, do i
 
 If the bot can't answer a question, the job is marked **Needs your input** and the question is shown. Add an answer under **My details → Extra questions** and the bot uses it from then on.
 
+## Tailored CV and cover letter for every job
+When **Search & location → "Write a new CV and cover letter for every job"** is on, the bot does this before each application:
+1. It reads the job ad.
+2. Claude rewrites your CV and writes a cover letter for that job, using **only facts from your real CV**: the resume file plus the CV text you paste in "My details".
+3. A check catches stock AI phrases ("passionate", "proven track record", em dashes and so on). If any slipped in, the bot rewrites the text so it sounds like a person wrote it.
+4. Both are saved as PDFs in `data/applications/<job>/` and uploaded with the application.
+
+Click **View CV & letter** on a job to read them, see notes on how well you match, edit the letter, or ask for a fresh version.
+This needs `ANTHROPIC_API_KEY` in `.env` (from console.anthropic.com). Each job costs a few cents.
+
 ## Notes
 - `.env` and `data/` are on your computer only. They are git-ignored.
 - LinkedIn's rules forbid automated tools, and too many bot applications can get your account restricted. Keep the daily limit modest (default 25).

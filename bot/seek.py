@@ -81,6 +81,14 @@ def search(page, keywords, location, pages, log):
     return jobs
 
 
+def get_description(page, job):
+    page.goto(job["url"], wait_until="domcontentloaded")
+    page.wait_for_timeout(2500)
+    loc = page.locator('[data-automation="jobAdDetails"]')
+    text = loc.first.inner_text() if loc.count() else page.locator("main, body").first.inner_text()
+    return text.strip()
+
+
 def apply(page, context, job, profile, auto_submit, log):
     """Returns (status, unanswered, final_page)."""
     profile = dict(profile, _portal="seek")
@@ -111,6 +119,14 @@ def apply(page, context, job, profile, auto_submit, log):
     unanswered = []
     for step in range(10):
         page.wait_for_timeout(1500)
+        if profile.get("_tailored"):
+            try:
+                up = page.get_by_label(re.compile(r"upload a (resum|cv)", re.I))
+                if visible(up):
+                    up.first.check(force=True)
+                    page.wait_for_timeout(500)
+            except Exception:
+                pass
         # Choose "write a cover letter" if offered so our letter goes in
         try:
             cl = page.get_by_label(re.compile(r"write a cover letter", re.I))

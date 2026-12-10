@@ -219,9 +219,13 @@ def fill_fields(page, profile, job=None, root_selector=None, log=print):
         short = label.split(" | ")[0][:120]
         try:
             if f["kind"] == "file":
-                rp = profile.get("resume_path")
-                if rp and re.search(r"resum|cv|curriculum|upload|attach|file", label.lower()) \
-                        and not re.search(r"cover", label.lower()):
+                low = label.lower()
+                rp, cp = profile.get("resume_path"), profile.get("cover_letter_path")
+                if re.search(r"cover", low):
+                    if cp:
+                        el(f["idx"]).set_input_files(cp)
+                        log(f"  uploaded cover letter -> {short}")
+                elif rp and re.search(r"resum|cv|curriculum|upload|attach|file", low):
                     el(f["idx"]).set_input_files(rp)
                     log(f"  uploaded resume -> {short}")
                 continue

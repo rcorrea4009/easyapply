@@ -96,9 +96,12 @@
   <div class="card"><h2>About you</h2><div class="grid" id="pf-basic"></div></div>
   <div class="card"><h2>Standard answers</h2><div class="grid" id="pf-answers"></div></div>
   <div class="card">
-    <h2>Cover letter</h2>
-    <p class="muted">You can use {job_title}, {company}, {first_name}, {last_name} — they're replaced for each job.</p>
+    <h2>Standard cover letter (backup)</h2>
+    <p class="muted">Used only when a tailored letter can't be written. You can use {job_title}, {company}, {first_name}, {last_name} — they're replaced for each job.</p>
     <textarea id="cover_letter" style="min-height:220px"></textarea>
+    <h2 style="margin-top:14px">Your full CV (text)</h2>
+    <p class="muted">Paste your whole CV here as well as (or instead of) the resume file. The bot only uses facts from your CV when it writes a tailored one — it never makes things up.</p>
+    <textarea id="master_cv_text" style="min-height:260px"></textarea>
     <h2 style="margin-top:14px">Short summary / about me</h2>
     <textarea id="summary"></textarea>
   </div>
@@ -132,6 +135,8 @@
     <div class="switch"><input type="checkbox" id="p_linkedin"><label for="p_linkedin" style="margin:0;color:var(--ink)">Search LinkedIn</label></div>
     <div class="switch"><input type="checkbox" id="easy_apply_only"><label for="easy_apply_only" style="margin:0;color:var(--ink)">LinkedIn: only "Easy Apply" jobs</label></div>
     <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+    <div class="switch"><input type="checkbox" id="tailor_docs"><label for="tailor_docs" style="margin:0;color:var(--ink)"><b>Write a new CV and cover letter for every job</b> (uses Claude — needs ANTHROPIC_API_KEY in .env)</label></div>
+    <p class="muted">Before applying, the bot reads the job ad and rewrites your CV and letter to match it, using only facts from your real CV, in plain, natural language.</p>
     <div class="switch"><input type="checkbox" id="auto_submit"><label for="auto_submit" style="margin:0;color:var(--ink)"><b>Submit automatically</b> (Seek Quick Apply &amp; LinkedIn Easy Apply only)</label></div>
     <p class="muted">Off = the bot fills everything and stops on the final page so you can check it and press Submit yourself. Company websites are always left for you to submit.</p>
     <div class="grid" style="margin-top:8px">
@@ -152,12 +157,27 @@
     <table style="max-width:520px">
       <tr><td>SEEK</td><td id="env-seek"></td><td><button class="btn small" onclick="testLogin('seek')">Sign in now</button></td></tr>
       <tr><td>LinkedIn</td><td id="env-linkedin"></td><td><button class="btn small" onclick="testLogin('linkedin')">Sign in now</button></td></tr>
+      <tr><td>Claude (CV writer)</td><td id="env-claude"></td><td class="muted">ANTHROPIC_API_KEY</td></tr>
     </table>
     <p><button class="btn" onclick="loadEnv()">Check</button></p>
     <p class="muted">If a site asks for a verification code or "I'm not a robot", do it in the browser window the bot opens — it waits for you.</p>
   </div>
 </section>
 </main>
+<div id="modal" style="display:none;position:fixed;inset:0;background:rgba(15,21,34,.45);z-index:9;overflow:auto">
+  <div class="card" style="max-width:820px;margin:40px auto">
+    <div class="row"><h2 id="m-title" style="margin:0">CV &amp; cover letter</h2><button class="btn small" style="margin-left:auto" onclick="$('#modal').style.display='none'">Close</button></div>
+    <p class="muted" id="m-notes" style="white-space:pre-wrap"></p>
+    <div class="row" id="m-files"></div>
+    <h2 style="margin-top:14px">Cover letter (you can edit it)</h2>
+    <textarea id="m-letter" style="min-height:340px"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="btn primary" onclick="saveLetter()">Save letter</button>
+      <button class="btn" onclick="writeDocs(MID, true)">Write a fresh version</button>
+      <span id="m-saved" class="ok"></span>
+    </div>
+  </div>
+</div>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -178,7 +198,7 @@ async function loadProfile() {
   PROFILE = await api('/api/profile');
   $('#pf-basic').innerHTML = BASIC.map(([k,l]) => field(k,l)).join('');
   $('#pf-answers').innerHTML = ANS.map(([k,l]) => field(k,l)).join('');
-  [...BASIC, ...ANS, ['cover_letter'], ['summary']].forEach(([k]) => $('#'+k).value = PROFILE[k] || '');
+  [...BASIC, ...ANS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => $('#'+k).value = PROFILE[k] || '');
   $('#qa').innerHTML = ''; (PROFILE.custom_answers || []).forEach(x => addQA(x.match, x.answer));
 }
 function addQA(m='', a='') {
@@ -188,7 +208,7 @@ function addQA(m='', a='') {
 }
 async function saveProfile() {
   const p = {};
-  [...BASIC, ...ANS, ['cover_letter'], ['summary']].forEach(([k]) => p[k] = $('#'+k).value.trim());
+  [...BASIC, ...ANS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => p[k] = $('#'+k).value.trim());
   p.custom_answers = [...document.querySelectorAll('#qa .qa')].map(d => ({match:d.children[0].value.trim(), answer:d.children[1].value.trim()})).filter(x => x.match);
   PROFILE = await api('/api/profile', p);
   $('#pf-saved').textContent = 'Saved ✓'; setTimeout(() => $('#pf-saved').textContent = '', 2000);
@@ -200,7 +220,7 @@ async function loadSettings() {
   SETTINGS = await api('/api/settings');
   $('#keywords').value = SETTINGS.keywords;
   $('#p_seek').checked = SETTINGS.portals.seek; $('#p_linkedin').checked = SETTINGS.portals.linkedin;
-  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit;
+  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit; $('#tailor_docs').checked = SETTINGS.tailor_docs;
   $('#max_per_day').value = SETTINGS.max_per_day; $('#pages_per_search').value = SETTINGS.pages_per_search;
   renderLocs();
 }
@@ -211,7 +231,7 @@ function addLoc() { const v = $('#newloc').value.trim(); if (v) { SETTINGS.locat
 async function saveSettings() {
   SETTINGS = await api('/api/settings', { keywords: $('#keywords').value.trim(), locations: SETTINGS.locations,
     portals: {seek: $('#p_seek').checked, linkedin: $('#p_linkedin').checked}, easy_apply_only: $('#easy_apply_only').checked,
-    auto_submit: $('#auto_submit').checked, max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
+    auto_submit: $('#auto_submit').checked, tailor_docs: $('#tailor_docs').checked, max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
   $('#st-saved').textContent = 'Saved ✓'; setTimeout(() => $('#st-saved').textContent = '', 2000);
 }
 
@@ -220,7 +240,7 @@ async function loadEnv() {
   const e = await api('/api/env');
   $('#envpath').textContent = e.env_path;
   const mark = ok => ok ? '<span class="ok">✓ filled in</span>' : '<span class="bad">✗ empty</span>';
-  $('#env-seek').innerHTML = mark(e.seek); $('#env-linkedin').innerHTML = mark(e.linkedin);
+  $('#env-seek').innerHTML = mark(e.seek); $('#env-linkedin').innerHTML = mark(e.linkedin); $('#env-claude').innerHTML = mark(e.claude);
   return e;
 }
 function testLogin(p) { api('/api/login/'+p, {}); }
@@ -246,6 +266,7 @@ function renderJobs() {
       <td class="row">
         ${done ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">Apply</button>`}
         ${['ready_for_review','needs_input','error'].includes(j.status) ? `<button class="btn small" onclick="mark('${esc(j.id)}','applied')">I submitted it</button>` : ''}
+        <button class="btn small" onclick="${j.docs_ready ? `openDocs('${esc(j.id)}')` : `writeDocs('${esc(j.id)}')`}">${j.docs_ready ? 'View CV & letter' : 'Write CV & letter'}</button>
         ${done ? '' : `<button class="btn small" onclick="mark('${esc(j.id)}','skipped')">Skip</button>`}
       </td></tr>`;
   }).join('') || '<tr><td colspan="5" class="muted" style="padding:20px">Nothing here.</td></tr>';
@@ -272,6 +293,27 @@ async function findJobs() {
   if ((SETTINGS.portals.seek && !e.seek) || (SETTINGS.portals.linkedin && !e.linkedin))
     if (!confirm('Some login details in the .env file are empty. The bot will open the site and wait for you to sign in by hand. Continue?')) return;
   await api('/api/search', {});
+}
+
+/* ---------- tailored documents ---------- */
+let MID = null;
+async function writeDocs(id, force=false) {
+  const e = await loadEnv();
+  if (!e.claude) return alert('Add ANTHROPIC_API_KEY to your .env file first (see the Accounts tab).');
+  await api('/api/tailor', {ids:[id], force}); $('#modal').style.display='none';
+}
+async function openDocs(id) {
+  MID = id; const j = JOBS.find(x => x.id === id) || {};
+  const d = await api('/api/docs/' + encodeURIComponent(id));
+  if (!d.ready) return writeDocs(id);
+  $('#m-title').textContent = `${j.title} — ${j.company}`;
+  $('#m-notes').textContent = d.match_notes || '';
+  $('#m-files').innerHTML = d.files.map(f => `<a class="btn small" target="_blank" href="/files/${encodeURIComponent(id)}/${encodeURIComponent(f)}">Open ${esc(f.replace(/_/g,' '))}</a>`).join('');
+  $('#m-letter').value = d.cover_letter; $('#modal').style.display = 'block';
+}
+async function saveLetter() {
+  await api('/api/docs/' + encodeURIComponent(MID), {cover_letter: $('#m-letter').value});
+  $('#m-saved').textContent = 'Saved ✓ (PDF updating)'; setTimeout(() => $('#m-saved').textContent = '', 2500);
 }
 
 /* ---------- status polling ---------- */

@@ -19,6 +19,8 @@ DEFAULT_PROFILE = {
     "linkedin_url": "",
     "website": "",
     "resume_path": "",
+    # Paste your full CV here too (or instead of a file) - it's the only source of facts for tailored CVs
+    "master_cv_text": "",
     "headline": "",
     "summary": "",
     "cover_letter": (
@@ -42,6 +44,7 @@ DEFAULT_SETTINGS = {
     "portals": {"seek": True, "linkedin": True},
     "easy_apply_only": False,
     "auto_submit": False,
+    "tailor_docs": True,
     "max_per_day": 25,
     "pages_per_search": 2,
 }

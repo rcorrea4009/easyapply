@@ -7,7 +7,7 @@ import traceback
 from datetime import date, datetime
 from pathlib import Path
 
-from . import store, seek, linkedin
+from . import store, seek, linkedin, tailor
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
 
@@ -19,6 +19,7 @@ class Worker:
         self.busy = ""
         self._ctx = None
         self._pw = None
+        self._pdf = None
         self.logged_in = {"seek": False, "linkedin": False}
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -58,6 +59,46 @@ class Worker:
         self.log("Browser started (your sign-ins are remembered in data/browser_profile).")
         return self._ctx
 
+    def _pdf_browser(self):
+        """Separate invisible browser used only to turn the CV/letter into PDFs."""
+        self._context()
+        if self._pdf is None or not self._pdf.is_connected():
+            try:
+                self._pdf = self._pw.chromium.launch(headless=True)
+            except Exception:
+                self._pdf = self._pw.chromium.launch(headless=True, channel="chrome")
+        return self._pdf
+
+    def _tailor(self, job, force=False):
+        """Write a tailored CV + cover letter for a job. Returns (cv_path, letter_path, text) or None."""
+        profile = store.get_profile()
+        if not force and job.get("docs_ready"):
+            d = tailor.load(job["id"])
+            if d:
+                cv, cl = tailor.render(self._pdf_browser(), job, d, profile)
+                return cv, cl, d["cover_letter"]
+        self.busy = f"Writing CV & letter: {job['title']}"
+        mod = seek if job["portal"] == "seek" else linkedin
+        if not self._ensure_login(job["portal"]):
+            return None
+        page = self._context().new_page()
+        try:
+            desc = mod.get_description(page, job)
+        finally:
+            page.close()
+        data = tailor.write_documents(job, desc, profile, log=self.log)
+        cv, cl = tailor.render(self._pdf_browser(), job, data, profile)
+        store.update_job(job["id"], docs_ready=True, match_notes=data.get("match_notes", ""))
+        self.log(f"  ✓ tailored CV and cover letter saved ({cv.parent})")
+        return cv, cl, data["cover_letter"]
+
+    def _rerender(self, job_id):
+        job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
+        d = tailor.load(job_id)
+        if job and d:
+            tailor.render(self._pdf_browser(), job, d, store.get_profile())
+            self.log(f"Updated PDFs for {job['title']}.")
+
     def _page(self):
         ctx = self._context()
         return ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -83,6 +124,13 @@ class Worker:
                     self._search()
                 elif kind == "apply":
                     self._apply(kw["job_id"])
+                elif kind == "tailor":
+                    job = next((j for j in store.get_jobs() if j["id"] == kw["job_id"]), None)
+                    if job:
+                        self.log(f"→ Writing CV & letter for {job['title']} — {job['company']}")
+                        self._tailor(job, force=kw.get("force", False))
+                elif kind == "rerender":
+                    self._rerender(kw["job_id"])
             except Exception as e:
                 self.log(f"✖ {kind} failed: {e}")
                 traceback.print_exc()
@@ -129,6 +177,16 @@ class Worker:
         if not self._ensure_login(job["portal"]):
             store.update_job(job_id, status="error", note="Not signed in")
             return
+        if s.get("tailor_docs"):
+            try:
+                res = self._tailor(job)
+            except Exception as e:
+                res = None
+                self.log(f"  ⚠ couldn't write tailored documents ({e}) — using your standard CV and letter.")
+            if res:
+                cv, cl, letter = res
+                profile = dict(profile, resume_path=str(cv), cover_letter_path=str(cl),
+                               cover_letter=letter, _tailored=True)
         ctx = self._context()
         page = ctx.new_page()  # own tab, so half-done applications stay open for you
         mod = seek if job["portal"] == "seek" else linkedin
