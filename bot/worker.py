@@ -20,6 +20,9 @@ class Worker:
         self._ctx = None
         self._pw = None
         self._pdf = None
+        self._visible = False      # True only while a site needs you to sign in
+        self._bad_key = None       # Claude key that was rejected (so we stop retrying it)
+        self.review_pages = {}     # job_id -> filled-in page waiting for your OK
         self.logged_in = {"seek": False, "linkedin": False}
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -46,9 +49,16 @@ class Worker:
         from playwright.sync_api import sync_playwright
         if self._pw is None:
             self._pw = sync_playwright().start()
-        headless = os.getenv("HEADLESS", "false").lower() in ("1", "true", "yes")
-        kw = dict(user_data_dir=str(PROFILE_DIR), headless=headless, viewport=None,
-                  args=["--start-maximized", "--disable-blink-features=AutomationControlled"])
+        headless = bool(store.get_settings().get("background", True)) and not self._visible
+        kw = dict(user_data_dir=str(PROFILE_DIR), headless=headless,
+                  args=["--disable-blink-features=AutomationControlled"])
+        if headless:
+            kw["viewport"] = {"width": 1366, "height": 900}
+            kw["user_agent"] = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        else:
+            kw["viewport"] = None
+            kw["args"].append("--start-maximized")
         if os.getenv("CHROME_PATH"):
             kw["executable_path"] = os.getenv("CHROME_PATH")
         try:
@@ -56,7 +66,8 @@ class Worker:
         except Exception:
             self._ctx = self._pw.chromium.launch_persistent_context(**kw)
         self._ctx.set_default_timeout(20000)
-        self.log("Browser started (your sign-ins are remembered in data/browser_profile).")
+        self.log("Browser started " + ("in the background." if headless else "in a visible window.")
+                 + " (Sign-ins are remembered in data/browser_profile.)")
         return self._ctx
 
     def _pdf_browser(self):
@@ -103,11 +114,30 @@ class Worker:
         ctx = self._context()
         return ctx.pages[0] if ctx.pages else ctx.new_page()
 
+    def _restart_browser(self, visible):
+        try:
+            if self._ctx is not None:
+                self._ctx.close()
+        except Exception:
+            pass
+        self._ctx = None
+        self.review_pages.clear()
+        self._visible = visible
+
     def _ensure_login(self, portal):
         if self.logged_in.get(portal):
             return True
         mod = seek if portal == "seek" else linkedin
-        ok = mod.login(self._page(), self.log)
+        hidden = bool(store.get_settings().get("background", True)) and not self._visible
+        ok = mod.login(self._page(), self.log, interactive=not hidden)
+        if not ok and hidden:
+            name = "SEEK" if portal == "seek" else "LinkedIn"
+            self.log(f"{name} wants you to sign in yourself — opening a Chrome window just for that.")
+            self._restart_browser(visible=True)
+            ok = mod.login(self._page(), self.log, interactive=True)
+            self._restart_browser(visible=False)   # back to the background
+            if ok:
+                ok = mod.login(self._page(), self.log, interactive=False)
         self.logged_in[portal] = ok
         return ok
 
@@ -124,6 +154,8 @@ class Worker:
                     self._search()
                 elif kind == "apply":
                     self._apply(kw["job_id"])
+                elif kind == "submit":
+                    self._submit(kw["job_id"])
                 elif kind == "tailor":
                     job = next((j for j in store.get_jobs() if j["id"] == kw["job_id"]), None)
                     if job:
@@ -165,7 +197,7 @@ class Worker:
                 total += store.upsert_jobs(jobs)
         self.log(f"Search finished — {total} new jobs added.")
 
-    def _apply(self, job_id):
+    def _apply(self, job_id, submit_now=False):
         job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
         if not job:
             return
@@ -177,16 +209,30 @@ class Worker:
             self.log(f"⚠ Resume file not found: {profile['resume_path']}")
         self.busy = f"Applying: {job['title']} @ {job['company']}"
         self.log(f"→ Applying to {job['title']} — {job['company']} ({job['portal']})")
+        old = self.review_pages.pop(job_id, None)
+        if old:
+            try:
+                old.close()
+            except Exception:
+                pass
         store.update_job(job_id, status="applying")
         if not self._ensure_login(job["portal"]):
             store.update_job(job_id, status="error", note="Not signed in")
             return
-        if s.get("tailor_docs"):
+        key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+        if s.get("tailor_docs") and key and key == self._bad_key:
+            self.log("  (Claude key in .env was rejected earlier — using your standard CV and letter.)")
+        elif s.get("tailor_docs") and key:
             try:
                 res = self._tailor(job)
             except Exception as e:
                 res = None
-                self.log(f"  ⚠ couldn't write tailored documents ({e}) — using your standard CV and letter.")
+                if "401" in str(e) or "authentication" in str(e).lower():
+                    self._bad_key = key
+                    self.log("  ⚠ Claude rejected the ANTHROPIC_API_KEY in your .env (wrong or disabled key). "
+                             "Using your standard CV and letter until you fix it.")
+                else:
+                    self.log(f"  ⚠ couldn't write tailored documents ({e}) — using your standard CV and letter.")
             if res:
                 cv, cl, letter = res
                 profile = dict(profile, resume_path=str(cv), cover_letter_path=str(cl),
@@ -194,8 +240,10 @@ class Worker:
         ctx = self._context()
         page = ctx.new_page()  # own tab, so half-done applications stay open for you
         mod = seek if job["portal"] == "seek" else linkedin
+        background = bool(s.get("background", True)) and not self._visible
         try:
-            status, unanswered, final_page = mod.apply(page, ctx, job, profile, bool(s["auto_submit"]), self.log)
+            status, unanswered, final_page = mod.apply(page, ctx, job, profile, bool(s["auto_submit"]) or submit_now,
+                                                       self.log, background=background)
         except Exception as e:
             status, unanswered, final_page = "error", [f"{e.__class__.__name__}: {str(e)[:120]}"], page
         fields = {"status": status, "unanswered": unanswered, "updated": time.strftime("%Y-%m-%d %H:%M")}
@@ -207,10 +255,49 @@ class Worker:
                     final_page.close()
             except Exception:
                 pass
+        if status == "ready_for_review":
+            self.review_pages[job_id] = final_page
+            try:
+                final_page.screenshot(path=str(tailor.job_dir(job_id) / "review.png"), full_page=True)
+                fields["review_shot"] = True
+            except Exception:
+                pass
+        elif background and status != "applied":
+            for pg_ in {page, final_page}:
+                try:
+                    pg_.close()
+                except Exception:
+                    pass
         store.update_job(job_id, **fields)
         if unanswered:
             self.log("  needs your answer: " + "; ".join(unanswered[:6]))
         self.log(f"   status: {status}")
+
+
+    def _submit(self, job_id):
+        """You pressed Submit on the website: press it on the filled-in form."""
+        job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
+        if not job:
+            return
+        mod = seek if job["portal"] == "seek" else linkedin
+        page = self.review_pages.pop(job_id, None)
+        ok = False
+        if page is not None:
+            self.busy = f"Submitting: {job['title']}"
+            try:
+                ok = mod.submit(page, self.log)
+            except Exception as e:
+                self.log(f"  submit failed: {e}")
+        if ok:
+            store.update_job(job_id, status="applied", applied_on=date.today().isoformat(), unanswered=[])
+            try:
+                page.close()
+            except Exception:
+                pass
+            return
+        # The filled-in form is gone (app restarted etc.) – fill it again and submit straight away.
+        self.log("  re-filling the form and submitting…")
+        self._apply(job_id, submit_now=True)
 
 
 WORKER = None

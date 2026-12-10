@@ -71,7 +71,16 @@ _COLLECT_JS = r"""
       if (required) radioGroups[key].required = true;
       continue;
     }
-    const f = { kind: el.tagName.toLowerCase() === 'select' ? 'select' : (type === 'checkbox' ? 'checkbox' : (type === 'file' ? 'file' : (el.tagName.toLowerCase() === 'textarea' ? 'textarea' : 'text'))),
+    const ctxOf = el => {
+      let p = el.parentElement;
+      for (let i = 0; i < 6 && p; i++, p = p.parentElement) {
+        const t = txt(p);
+        if (t.length > 15) return t.slice(0, 250);
+      }
+      return '';
+    };
+    const f = { accept: el.getAttribute('accept') || '', context: type === 'file' ? ctxOf(el) : '',
+                kind: el.tagName.toLowerCase() === 'select' ? 'select' : (type === 'checkbox' ? 'checkbox' : (type === 'file' ? 'file' : (el.tagName.toLowerCase() === 'textarea' ? 'textarea' : 'text'))),
                 type, idx: el.dataset.jbIdx, label: labelOf(el), value: el.value || '', checked: !!el.checked, required };
     if (f.kind === 'select') {
       f.options = Array.from(el.options).map(o => ({ value: o.value, text: o.text.trim() }));
@@ -214,19 +223,33 @@ def fill_fields(page, profile, job=None, root_selector=None, log=print):
     def el(idx):
         return scope.locator(f'[data-jb-idx="{idx}"]').first
 
+    uploaded = set()
     for f in fields:
         label = f.get("label", "")
         short = label.split(" | ")[0][:120]
         try:
             if f["kind"] == "file":
                 low = label.lower()
+                both = low + " " + (f.get("context") or "").lower()
+                accept = (f.get("accept") or "").lower()
+                # Never put a CV into a photo / avatar / image box
+                if re.search(r"photo|avatar|picture|headshot|image|profile pic", low) or \
+                        (accept and all(a.strip().startswith(("image/", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic"))
+                                        for a in accept.split(",") if a.strip())):
+                    continue
+                if not profile.get("_upload_files", True):
+                    continue
                 rp, cp = profile.get("resume_path"), profile.get("cover_letter_path")
-                if re.search(r"cover", low):
-                    if cp:
+                if re.search(r"cover", low) or (re.search(r"cover", both) and not re.search(r"resum|\bcv\b", low)):
+                    if cp and "cover" not in uploaded:
                         el(f["idx"]).set_input_files(cp)
+                        uploaded.add("cover")
                         log(f"  uploaded cover letter -> {short}")
-                elif rp and re.search(r"resum|cv|curriculum|upload|attach|file", low):
+                elif rp and "resume" not in uploaded and (
+                        re.search(r"resum|\bcv\b|curriculum", both)
+                        or re.search(r"upload|attach|file", low)):
                     el(f["idx"]).set_input_files(rp)
+                    uploaded.add("resume")
                     log(f"  uploaded resume -> {short}")
                 continue
 

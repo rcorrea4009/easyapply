@@ -39,6 +39,22 @@ def has_text_control(scope, pattern, roles=("button", "link")):
     return False
 
 
+def close_error_popups(page, log=print):
+    """Close pop-ups such as SEEK's "Unable to upload photo" that block the Continue button."""
+    try:
+        dlg = page.locator("[role=dialog]:visible, [aria-modal=true]:visible")
+        for i in range(min(dlg.count(), 3)):
+            d = dlg.nth(i)
+            t = (d.inner_text() or "").lower()
+            if re.search(r"unable to|error|went wrong|couldn.t|profile photo", t):
+                log("  closing pop-up: " + t.strip().splitlines()[0][:60])
+                if not click_text(d, r"^(close|dismiss|cancel|ok|got it)$", roles=("button",)):
+                    page.keyboard.press("Escape")
+                page.wait_for_timeout(600)
+    except Exception:
+        pass
+
+
 def wait_for_human(page, is_done, log, what, timeout=300):
     """Pause while you solve a captcha / 2-step code / manual login in the browser window."""
     log(f"⏸  {what} — please finish it in the browser window (waiting up to {timeout // 60} min)…")

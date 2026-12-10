@@ -3,7 +3,7 @@ import os
 import re
 from urllib.parse import quote_plus, urlparse
 
-from .common import click_text, has_text_control, visible, wait_for_human, fill_external
+from .common import click_text, close_error_popups, has_text_control, visible, wait_for_human, fill_external
 from .formfill import fill_fields
 
 
@@ -60,7 +60,7 @@ def is_logged_in(page):
     return not has_text_control(page, r"^sign in$")
 
 
-def login(page, log):
+def login(page, log, interactive=True):
     if is_logged_in(page):
         log("SEEK: already signed in.")
         return True
@@ -87,6 +87,8 @@ def login(page, log):
     if done():
         log("SEEK: signed in ✓")
         return True
+    if not interactive:
+        return False
     return wait_for_human(page, done, log, "SEEK needs you to finish signing in (code / captcha)")
 
 
@@ -141,9 +143,19 @@ def get_description(page, job):
     return text.strip()
 
 
-def apply(page, context, job, profile, auto_submit, log):
+def submit(page, log):
+    """Press Submit on a Quick Apply form the bot already filled."""
+    if not click_text(page, r"submit application", roles=("button",)):
+        return False
+    page.wait_for_timeout(4000)
+    log("SEEK: application submitted ✓")
+    return True
+
+
+def apply(page, context, job, profile, auto_submit, log, background=False):
     """Returns (status, unanswered, final_page)."""
-    profile = dict(profile, _portal="seek")
+    # SEEK already has your saved resume selected; only upload when we wrote a tailored one.
+    profile = dict(profile, _portal="seek", _upload_files=bool(profile.get("_tailored")))
     goto(page, job["url"])
     page.wait_for_timeout(2500)
     btn = page.locator('a[data-automation="job-detail-apply"], [data-automation="job-detail-apply"]').first
@@ -157,6 +169,8 @@ def apply(page, context, job, profile, auto_submit, log):
 
     if not quick:
         log("SEEK: this job applies on the employer's website.")
+        if background:
+            return "external", ["Applies on the company's own website — open the job and apply there."], page
         with context.expect_page(timeout=15000) as pinfo:
             btn.click()
         ext = pinfo.value
@@ -188,6 +202,7 @@ def apply(page, context, job, profile, auto_submit, log):
         except Exception:
             pass
         unanswered = fill_fields(page, profile, job, log=log)
+        close_error_popups(page, log)
         if has_text_control(page, r"submit application", roles=("button",)):
             if unanswered:
                 return "needs_input", unanswered, page
@@ -196,7 +211,7 @@ def apply(page, context, job, profile, auto_submit, log):
                 page.wait_for_timeout(4000)
                 log("SEEK: application submitted ✓")
                 return "applied", [], page
-            log("SEEK: everything filled — review it in the browser and press Submit.")
+            log("SEEK: everything filled — ready for you to check and submit.")
             return "ready_for_review", [], page
         before = page.url
         if not click_text(page, r"^continue$", roles=("button",)):

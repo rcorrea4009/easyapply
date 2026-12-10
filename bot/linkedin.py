@@ -14,7 +14,7 @@ def _logged_in_url(url):
     return not re.search(r"/login|/checkpoint|/authwall|/uas/|signup", url)
 
 
-def login(page, log):
+def login(page, log, interactive=True):
     page.goto(BASE + "/feed/", wait_until="domcontentloaded")
     page.wait_for_timeout(2500)
     if _logged_in_url(page.url) and "/feed" in page.url:
@@ -35,6 +35,8 @@ def login(page, log):
     if done():
         log("LinkedIn: signed in ✓")
         return True
+    if not interactive:
+        return False
     return wait_for_human(page, done, log, "LinkedIn wants a security check / verification code")
 
 
@@ -95,7 +97,20 @@ def _apply_button(page):
                         ".jobs-apply-button--top-card button, .jobs-s-apply button").first
 
 
-def apply(page, context, job, profile, auto_submit, log):
+def submit(page, log):
+    """Press Submit on an Easy Apply form the bot already filled."""
+    modal = page.locator(MODAL).first
+    btn = modal.get_by_role("button", name=re.compile(r"submit application", re.I))
+    if not visible(btn):
+        return False
+    btn.first.click()
+    page.wait_for_timeout(3000)
+    click_text(page, r"^(done|dismiss)$", roles=("button",))
+    log("LinkedIn: application submitted ✓")
+    return True
+
+
+def apply(page, context, job, profile, auto_submit, log, background=False):
     profile = dict(profile, _portal="linkedin")
     page.goto(job["url"], wait_until="domcontentloaded")
     page.wait_for_timeout(3000)
@@ -109,6 +124,8 @@ def apply(page, context, job, profile, auto_submit, log):
 
     if "easy apply" not in text:
         log("LinkedIn: this job applies on the company website.")
+        if background:
+            return "external", ["Applies on the company's own website — open the job and apply there."], page
         try:
             with context.expect_page(timeout=15000) as pinfo:
                 btn.click()
@@ -147,7 +164,7 @@ def apply(page, context, job, profile, auto_submit, log):
                 click_text(page, r"^(done|dismiss)$", roles=("button",))
                 log("LinkedIn: application submitted ✓")
                 return "applied", [], page
-            log("LinkedIn: everything filled — review it in the browser and press Submit.")
+            log("LinkedIn: everything filled — ready for you to check and submit.")
             return "ready_for_review", [], page
         nxt = modal.get_by_role("button", name=re.compile(r"continue to next step|review your application|^next$|^review$", re.I))
         if not visible(nxt):

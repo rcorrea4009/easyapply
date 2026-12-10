@@ -45,6 +45,7 @@ DEFAULT_SETTINGS = {
     "portals": {"seek": True, "linkedin": True},
     "easy_apply_only": False,
     "auto_submit": False,
+    "background": True,
     "tailor_docs": True,
     "max_per_day": 25,
     "pages_per_search": 2,

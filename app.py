@@ -80,6 +80,13 @@ def apply():
     return jsonify(queued=len(ids))
 
 
+@app.post("/api/submit/<job_id>")
+def submit(job_id):
+    store.update_job(job_id, status="queued")
+    get_worker().submit("submit", job_id=job_id)
+    return jsonify(ok=True)
+
+
 @app.post("/api/jobs/<job_id>/status")
 def set_status(job_id):
     st = (request.json or {}).get("status", "new")

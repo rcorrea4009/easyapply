@@ -36,7 +36,7 @@
   .st { font-size:12px; padding:2px 8px; border-radius:999px; white-space:nowrap; }
   .st.new{background:#f2f4f7;color:#475467} .st.queued,.st.applying{background:#eef2ff;color:#2d3f99}
   .st.applied{background:#e7f6ec;color:var(--ok)} .st.ready_for_review{background:#fff4e5;color:var(--warn)}
-  .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.skipped{background:#f2f4f7;color:#98a2b3}
+  .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.external{background:#f2f4f7;color:#475467} .st.skipped{background:#f2f4f7;color:#98a2b3}
   .portal { font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; }
   .portal.seek{background:#fde8f1;color:#c4126d} .portal.linkedin{background:#e6f0fa;color:#0a66c2}
   .q { font-size:12px; color:var(--warn); margin-top:4px; }
@@ -135,10 +135,12 @@
     <div class="switch"><input type="checkbox" id="p_linkedin"><label for="p_linkedin" style="margin:0;color:var(--ink)">Search LinkedIn</label></div>
     <div class="switch"><input type="checkbox" id="easy_apply_only"><label for="easy_apply_only" style="margin:0;color:var(--ink)">LinkedIn: only "Easy Apply" jobs</label></div>
     <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+    <div class="switch"><input type="checkbox" id="background"><label for="background" style="margin:0;color:var(--ink)"><b>Run Chrome in the background</b> (hidden — a window only opens if SEEK or LinkedIn needs you to type a code)</label></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
     <div class="switch"><input type="checkbox" id="tailor_docs"><label for="tailor_docs" style="margin:0;color:var(--ink)"><b>Write a new CV and cover letter for every job</b> (uses Claude — needs ANTHROPIC_API_KEY in .env)</label></div>
     <p class="muted">Before applying, the bot reads the job ad and rewrites your CV and letter to match it, using only facts from your real CV, in plain, natural language.</p>
     <div class="switch"><input type="checkbox" id="auto_submit"><label for="auto_submit" style="margin:0;color:var(--ink)"><b>Submit automatically</b> (Seek Quick Apply &amp; LinkedIn Easy Apply only)</label></div>
-    <p class="muted">Off = the bot fills everything and stops on the final page so you can check it and press Submit yourself. Company websites are always left for you to submit.</p>
+    <p class="muted">Off = the bot fills everything and stops on the final page. You'll see a <b>Review &amp; submit</b> button on the Jobs tab with a picture of the filled-in form; press Submit there. Jobs that apply on a company's own website are left for you.</p>
     <div class="grid" style="margin-top:8px">
       <div><label>Max applications per day</label><input id="max_per_day" type="number" min="1"></div>
       <div><label>Result pages per search</label><input id="pages_per_search" type="number" min="1" max="10"></div>
@@ -164,6 +166,17 @@
   </div>
 </section>
 </main>
+<div id="review" style="display:none;position:fixed;inset:0;background:rgba(15,21,34,.45);z-index:9;overflow:auto">
+  <div class="card" style="max-width:900px;margin:30px auto">
+    <div class="row"><h2 id="r-title" style="margin:0">Check before sending</h2><button class="btn small" style="margin-left:auto" onclick="$('#review').style.display='none'">Close</button></div>
+    <p class="muted">This is the application exactly as the bot filled it in. If it looks right, press <b>Submit application</b>.</p>
+    <div class="row" style="margin-bottom:10px">
+      <button class="btn primary" onclick="submitApp()">Submit application</button>
+      <button class="btn" id="r-docs">View CV &amp; letter</button>
+    </div>
+    <img id="r-img" style="width:100%;border:1px solid var(--line);border-radius:8px" alt="Filled-in application">
+  </div>
+</div>
 <div id="modal" style="display:none;position:fixed;inset:0;background:rgba(15,21,34,.45);z-index:9;overflow:auto">
   <div class="card" style="max-width:820px;margin:40px auto">
     <div class="row"><h2 id="m-title" style="margin:0">CV &amp; cover letter</h2><button class="btn small" style="margin-left:auto" onclick="$('#modal').style.display='none'">Close</button></div>
@@ -220,7 +233,7 @@ async function loadSettings() {
   SETTINGS = await api('/api/settings');
   $('#keywords').value = SETTINGS.keywords;
   $('#p_seek').checked = SETTINGS.portals.seek; $('#p_linkedin').checked = SETTINGS.portals.linkedin;
-  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit; $('#tailor_docs').checked = SETTINGS.tailor_docs;
+  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit; $('#tailor_docs').checked = SETTINGS.tailor_docs; $('#background').checked = SETTINGS.background;
   $('#max_per_day').value = SETTINGS.max_per_day; $('#pages_per_search').value = SETTINGS.pages_per_search;
   renderLocs();
 }
@@ -231,7 +244,7 @@ function addLoc() { const v = $('#newloc').value.trim(); if (v) { SETTINGS.locat
 async function saveSettings() {
   SETTINGS = await api('/api/settings', { keywords: $('#keywords').value.trim(), locations: SETTINGS.locations,
     portals: {seek: $('#p_seek').checked, linkedin: $('#p_linkedin').checked}, easy_apply_only: $('#easy_apply_only').checked,
-    auto_submit: $('#auto_submit').checked, tailor_docs: $('#tailor_docs').checked, max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
+    auto_submit: $('#auto_submit').checked, tailor_docs: $('#tailor_docs').checked, background: $('#background').checked, max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
   $('#st-saved').textContent = 'Saved ✓'; setTimeout(() => $('#st-saved').textContent = '', 2000);
 }
 
@@ -247,7 +260,7 @@ function testLogin(p) { api('/api/login/'+p, {}); }
 
 /* ---------- jobs ---------- */
 let JOBS = [];
-const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — press Submit', needs_input:'Needs your input', error:'Error', skipped:'Skipped'};
+const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped'};
 async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); }
 function renderJobs() {
   const f = $('#filter').value, pf = $('#pfilter').value, q = $('#q').value.toLowerCase();
@@ -264,8 +277,10 @@ function renderJobs() {
       <td>${esc(j.location)}</td>
       <td><span class="st ${j.status}">${LABEL[j.status] || j.status}</span></td>
       <td class="row">
-        ${done ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">Apply</button>`}
-        ${['ready_for_review','needs_input','error'].includes(j.status) ? `<button class="btn small" onclick="mark('${esc(j.id)}','applied')">I submitted it</button>` : ''}
+        ${done || ['ready_for_review','external'].includes(j.status) ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
+        ${j.status === 'ready_for_review' ? `<button class="btn primary small" onclick="openReview('${esc(j.id)}')">Review &amp; submit</button>` : ''}
+        ${j.status === 'external' ? `<a class="btn small" target="_blank" href="${esc(j.url)}">Open job</a>` : ''}
+        ${['ready_for_review','needs_input','error','external'].includes(j.status) ? `<button class="btn small" onclick="mark('${esc(j.id)}','applied')">I submitted it</button>` : ''}
         <button class="btn small" onclick="${j.docs_ready ? `openDocs('${esc(j.id)}')` : `writeDocs('${esc(j.id)}')`}">${j.docs_ready ? 'View CV & letter' : 'Write CV & letter'}</button>
         ${done ? '' : `<button class="btn small" onclick="mark('${esc(j.id)}','skipped')">Skip</button>`}
       </td></tr>`;
@@ -293,6 +308,21 @@ async function findJobs() {
   if ((SETTINGS.portals.seek && !e.seek) || (SETTINGS.portals.linkedin && !e.linkedin))
     if (!confirm('Some login details in the .env file are empty. The bot will open the site and wait for you to sign in by hand. Continue?')) return;
   await api('/api/search', {});
+}
+
+/* ---------- review & submit ---------- */
+let RID = null;
+function openReview(id) {
+  RID = id; const j = JOBS.find(x => x.id === id) || {};
+  $('#r-title').textContent = `${j.title} — ${j.company}`;
+  $('#r-img').src = `/files/${encodeURIComponent(id)}/review.png?t=${Date.now()}`;
+  $('#r-docs').style.display = j.docs_ready ? '' : 'none';
+  $('#r-docs').onclick = () => { $('#review').style.display='none'; openDocs(id); };
+  $('#review').style.display = 'block';
+}
+async function submitApp() {
+  if (!confirm('Send this application now?')) return;
+  await api('/api/submit/' + encodeURIComponent(RID), {}); $('#review').style.display = 'none'; loadJobs();
 }
 
 /* ---------- tailored documents ---------- */
