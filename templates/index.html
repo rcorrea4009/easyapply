@@ -167,6 +167,12 @@
     <p><button class="btn" onclick="loadEnv()">Check</button></p>
     <p class="muted">If a site asks for a verification code or "I'm not a robot", do it in the browser window the bot opens — it waits for you.</p>
   </div>
+  <div class="card">
+    <h2>Company websites the bot has accounts on</h2>
+    <p class="muted">When a company's careers site needs an account, the bot signs in or creates one with your SEEK email and password
+      (or COMPANY_SITES_EMAIL / COMPANY_SITES_PASSWORD in .env if you set them).</p>
+    <table><thead><tr><th>Website</th><th>Company</th><th>Status</th><th>When</th></tr></thead><tbody id="ca-rows"></tbody></table>
+  </div>
 </section>
 </main>
 <datalist id="yn"><option value="Yes"><option value="No"></datalist>
@@ -257,6 +263,9 @@ async function loadEnv() {
   const e = await api('/api/env');
   $('#envpath').textContent = e.env_path;
   const mark = ok => ok ? '<span class="ok">✓ filled in</span>' : '<span class="bad">✗ empty</span>';
+  const ca = await api('/api/company_accounts');
+  $('#ca-rows').innerHTML = Object.entries(ca).map(([h, a]) => `<tr><td>${esc(h)}</td><td>${esc(a.company)}</td><td>${esc(a.status)}</td><td class="muted">${esc(a.when)}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">None yet.</td></tr>';
   $('#env-seek').innerHTML = mark(e.seek); $('#env-linkedin').innerHTML = mark(e.linkedin); $('#env-claude').innerHTML = mark(e.claude);
   return e;
 }

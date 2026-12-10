@@ -1,4 +1,5 @@
 """Helpers shared by the Seek and LinkedIn modules."""
+import os
 import re
 import time
 
@@ -133,6 +134,121 @@ def submit_external(page, log):
     return True
 
 
+# ── company-site accounts ─────────────────────────────────────────────
+_ACCOUNTS_FILE = None
+
+
+def _accounts_path():
+    from .store import DATA
+    return DATA / "company_accounts.json"
+
+
+def company_accounts():
+    import json
+    p = _accounts_path()
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+
+def _remember_account(host, status, job):
+    import json, time
+    acc = company_accounts()
+    acc[host] = {"status": status, "company": job.get("company", ""), "when": time.strftime("%Y-%m-%d %H:%M")}
+    _accounts_path().write_text(json.dumps(acc, indent=2), encoding="utf-8")
+
+
+def _site_login():
+    """Login for company careers sites: COMPANY_SITES_* if set, otherwise your SEEK login."""
+    email = os.getenv("COMPANY_SITES_EMAIL", "").strip() or os.getenv("SEEK_EMAIL", "").strip()
+    pw = os.getenv("COMPANY_SITES_PASSWORD", "").strip() or os.getenv("SEEK_PASSWORD", "").strip()
+    return email, pw
+
+
+def _fill_email(page, email):
+    loc = page.locator("input[type=email]:visible, input[autocomplete=username]:visible, "
+                       "input[name*=email i]:visible, input[id*=email i]:visible, "
+                       "input[name*=user i]:visible, input[id*=user i]:visible")
+    if loc.count():
+        loc.first.fill(email)
+        return True
+    return False
+
+
+def _fill_passwords(page, pw):
+    pw_boxes = page.locator("input[type=password]:visible")
+    for i in range(pw_boxes.count()):
+        pw_boxes.nth(i).fill(pw)
+    return pw_boxes.count()
+
+
+def _has_captcha(page):
+    return page.locator("iframe[src*=recaptcha], iframe[src*=hcaptcha], iframe[src*=turnstile], "
+                        ".g-recaptcha, .h-captcha").count() > 0
+
+
+_VERIFY = re.compile(r"verify your (email|account)|verification (code|email|link)|confirm your email|"
+                     r"check your (email|inbox)|activate your account|activation (link|email)|we(\'ve| have) sent", re.I)
+
+
+def handle_account(page, profile, job, log):
+    """Sign in to, or create, an account on a company careers site.
+    Returns ("ok" | "verify" | "fail", message)."""
+    from urllib.parse import urlparse
+    from .formfill import fill_fields
+    email, pw = _site_login()
+    host = urlparse(page.url).hostname or "company site"
+    if not email or not pw:
+        return "fail", "This company's site needs an account — add your SEEK email and password to .env first."
+    if _has_captcha(page):
+        return "fail", "This company's site has an “I'm not a robot” check — use “Finish it myself”."
+
+    if page.locator("input[type=password]:visible").count() < 2:
+        # 1) try signing in — you may already have an account from an earlier application
+        log(f"  company site wants an account — trying to sign in to {host}")
+        _fill_email(page, email)
+        if not page.locator("input[type=password]:visible").count():
+            click_text(page, r"^(next|continue)$", roles=("button",))
+            page.wait_for_timeout(2500)
+        if _fill_passwords(page, pw):
+            click_text(page, r"^(sign ?in|log ?in|login|continue|next|submit)$", roles=("button",))
+            page.wait_for_timeout(4000)
+            if not _account_wall(page):
+                _remember_account(host, "signed in", job)
+                log("  signed in ✓")
+                return "ok", ""
+        # 2) no account yet — find the "create account" link
+        log("  no account there yet — creating one with your SEEK email and password")
+        if not click_text(page, r"create (an |your )?account|register|sign ?up|new (user|candidate)|"
+                                r"don.?t have an account|join now|get started", roles=("link", "button")):
+            return "fail", "This company's site needs an account and I couldn't find how to create one — use “Finish it myself”."
+        page.wait_for_timeout(3000)
+        if _has_captcha(page):
+            return "fail", "Creating an account here needs an “I'm not a robot” check — use “Finish it myself”."
+
+    # 3) fill the registration form
+    _fill_email(page, email)
+    _fill_passwords(page, pw)
+    fill_fields(page, dict(profile, email=email), job, log=lambda *a: None)
+    tick_required_consents(page, log)
+    if not click_text(page, r"^(create( my| an)? account|register|sign ?up|create|submit|continue|next|join)$",
+                      roles=("button",)):
+        return "fail", "Couldn't find the button to create the account — use “Finish it myself”."
+    page.wait_for_timeout(5000)
+    body = page.locator("body").inner_text()[:20000]
+    if _VERIFY.search(body):
+        _remember_account(host, "created — verify email", job)
+        log(f"  account created on {host} — it wants you to confirm your email")
+        return "verify", (f"Account created on {host} — open the email they sent to {email}, "
+                          "confirm it, then click Try again.")
+    if _account_wall(page) or page.locator("input[type=password]:visible").count():
+        err = page.locator("[role=alert]:visible, .error:visible, [class*=error]:visible").all_inner_texts()
+        msg = (" ".join(err)[:160] or "the site didn't accept it").strip()
+        _remember_account(host, "couldn't create", job)
+        return "fail", f"Couldn't create an account on {host} ({msg}) — use “Finish it myself”."
+    _remember_account(host, "created", job)
+    log(f"  account created on {host} ✓")
+    return "ok", ""
+
+
 def apply_external(page, profile, job, auto_submit, log):
     """Fill in an application on the company's own website, page by page.
     Returns (status, unanswered, page)."""
@@ -151,10 +267,21 @@ def apply_external(page, profile, job, auto_submit, log):
                 page.wait_for_timeout(2000)
     profile = dict(profile, _portal=profile.get("_portal"))
     unanswered = []
+    tried_account = False
     for step in range(10):
         if _account_wall(page):
-            return "needs_input", ["This company's site needs you to sign in or create an account — "
-                                   "use “Finish it myself”."], page
+            if tried_account:
+                return "needs_input", ["Still asked to sign in after creating the account — use “Finish it myself”."], page
+            tried_account = True
+            result, msg = handle_account(page, profile, job, log)
+            if result != "ok":
+                return "needs_input", [msg], page
+            page.wait_for_timeout(2000)
+            if page.locator("input:visible, textarea:visible").count() < 3:
+                click_text(page, r"^(apply( now| online| here| for this (job|role|position))?|start (your )?application|"
+                                 r"continue( (your|my) application)?|begin application)$")
+                page.wait_for_timeout(3000)
+            continue
         unanswered = fill_fields(page, profile, job, log=log)
         tick_required_consents(page, log)
         close_error_popups(page, log)

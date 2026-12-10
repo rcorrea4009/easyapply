@@ -51,6 +51,12 @@ def env_status():
     })
 
 
+@app.get("/api/company_accounts")
+def company_accounts():
+    from bot.common import company_accounts as ca
+    return jsonify(ca())
+
+
 @app.post("/api/login/<portal>")
 def login(portal):
     load_dotenv(ENV, override=True)
