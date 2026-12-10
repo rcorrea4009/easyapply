@@ -305,7 +305,9 @@ function notifyNew(attn) {
 }
 if ('Notification' in window && Notification.permission === 'default')
   document.addEventListener('click', () => Notification.requestPermission(), {once: true});
+let TYPED = {};  // answers typed into the question boxes, kept when the list redraws
 function renderJobs() {
+  document.querySelectorAll('.qa-in').forEach(i => { TYPED[i.dataset.q] = i.value; });
   const f = $('#filter').value, pf = $('#pfilter').value, q = $('#q').value.toLowerCase();
   const match = j => (!pf || j.portal === pf) && (!q || (j.title+' '+j.company).toLowerCase().includes(q));
   const ORDER = {needs_input:0, ready_for_review:1, error:2, external:2, applying:3, queued:3, new:4, skipped:6};
@@ -324,13 +326,18 @@ function renderJobs() {
     const tag = j.portal === 'seek' ? 'SEEK' : 'LinkedIn';
     const easy = j.easy_apply ? ' · <span class="muted">Easy Apply</span>' : '';
     const qlist = (j.unanswered || []);
-    const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|applies on|this site|\w+error)/i.test(q);
+    const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|the site says|went through|stuck on|still asked|account created|the company|applies on|this site|this company|creating an account|\w+error)/i.test(q);
     const asks = qlist.filter(isQuestion), notes = qlist.filter(q => !isQuestion(q));
     let qs = notes.length ? `<div class="q">⚠ ${notes.map(esc).join('<br>⚠ ')}</div>` : '';
     if (asks.length && ['needs_input','error'].includes(j.status)) {
       qs += `<div class="qbox" data-id="${esc(j.id)}">` + asks.map(q => `
           <div class="qrow"><span class="q">⚠ ${esc(q)}</span>
-          <input class="qa-in" data-q="${esc(q)}" list="yn" placeholder="Your answer (e.g. Yes / No)"></div>`).join('') +
+          ${(j.question_options || {})[q]
+            ? `<select class="qa-in" data-q="${esc(q)}"><option value="">Choose…</option>${j.question_options[q].map(o =>
+                 `<option ${TYPED[q] === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
+            : /^(tell|describe|what|why|how|please|is there|do you have experience|are you based|are you able)/i.test(q) || q.length > 90
+            ? `<textarea class="qa-in" data-q="${esc(q)}" rows="3" style="width:100%" placeholder="Type your answer">${esc(TYPED[q] || '')}</textarea>`
+            : `<input class="qa-in" data-q="${esc(q)}" placeholder="Type your answer" value="${esc(TYPED[q] || '')}">`}</div>`).join('') +
         `<div class="row" style="margin-top:6px">
            <button class="btn primary small" onclick="saveAnswers('${esc(j.id)}')">Save &amp; try again</button>
            <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
@@ -392,7 +399,9 @@ async function saveAnswers(id) {
   const answers = {};
   box.querySelectorAll('.qa-in').forEach(i => { if (i.value.trim()) answers[i.dataset.q] = i.value.trim(); });
   if (!Object.keys(answers).length) return alert('Type at least one answer first.');
-  await api('/api/answers', {answers, retry_id: id}); await loadProfile(); loadJobs();
+  await api('/api/answers', {answers, retry_id: id});
+  Object.keys(answers).forEach(q => delete TYPED[q]);
+  await loadProfile(); loadJobs();
 }
 async function finishMyself(id) { await api('/api/finish/' + encodeURIComponent(id), {}); }
 

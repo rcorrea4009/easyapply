@@ -95,6 +95,8 @@ def login(page, log, interactive=True):
 def search(page, keywords, location, pages, log):
     jobs = []
     region = region_for(location)
+    # "Wellington NZ" tells us to use SEEK NZ, but SEEK itself only knows "Wellington"
+    location = re.sub(r"[\s,]+(nz|new zealand|aus|australia)$", "", location.strip(), flags=re.I) or location
     slug = lambda t: re.sub(r"[^A-Za-z0-9]+", "-", t).strip("-")
     for pg in range(1, pages + 1):
         log(f"SEEK: searching '{keywords}' in '{location}' (page {pg})")
@@ -213,10 +215,43 @@ def apply(page, context, job, profile, auto_submit, log, background=False):
                 return "applied", [], page
             log("SEEK: everything filled — ready for you to check and submit.")
             return "ready_for_review", [], page
-        before = page.url
+        before, snap = page.url, page.locator("main, body").first.inner_text()[:5000]
         if not click_text(page, r"^continue$", roles=("button",)):
             return "needs_input", unanswered or ["Couldn't find the Continue button"], page
         page.wait_for_timeout(2500)
-        if page.url == before and page.locator("[aria-invalid=true]").count():
-            return "needs_input", unanswered or ["SEEK says a field is missing"], page
-    return "needs_input", unanswered or ["Too many steps"], page
+        if page.url == before and page.locator("main, body").first.inner_text()[:5000] != snap and \
+                not page.locator("[aria-invalid=true]").count():
+            continue  # same address but a new step showed up
+        if page.url == before:
+            # SEEK didn't move on, so something on this page wasn't accepted. Say what, instead of retrying.
+            errs = page_errors(page)
+            # SEEK insists on answers even where questions aren't marked required: list every empty one,
+            # so you get a box for each on the Jobs tab.
+            empty = fill_fields(page, profile, job, log=lambda *a: None, strict=True)
+            if unanswered or empty:
+                return "needs_input", list(dict.fromkeys(unanswered + empty)), page
+            return "needs_input", [("SEEK says: " + "; ".join(errs)) if errs else
+                                   "SEEK stayed on the same page after Continue — click “Finish it myself” to see what's missing"], page
+    return "needs_input", unanswered or ["Too many pages without reaching Submit — click “Finish it myself” to finish it"], page
+
+
+def page_errors(page):
+    """Read the error messages a form shows (e.g. "Please make a selection") and which question each belongs to."""
+    try:
+        return page.evaluate(r"""() => {
+          const seen = new Set(), out = [];
+          const add = t => { t = (t || '').replace(/\s+/g, ' ').trim(); if (t && t.length < 200 && !seen.has(t)) { seen.add(t); out.push(t); } };
+          for (const el of document.querySelectorAll('[aria-invalid=true]')) {
+            const q = (el.labels && el.labels[0] ? el.labels[0].innerText : '') || el.getAttribute('aria-label') || '';
+            const msgId = el.getAttribute('aria-describedby');
+            const msg = msgId ? msgId.split(' ').map(id => (document.getElementById(id) || {}).innerText || '').join(' ') : '';
+            add((q ? q.split('\n')[0] + ' — ' : '') + (msg || 'needs an answer'));
+          }
+          for (const el of document.querySelectorAll('[role=alert], [data-automation*=error i], [id*=error i], [class*=error i]')) {
+            const r = el.getBoundingClientRect();
+            if (r.width && r.height && el.innerText.trim().length < 200) add(el.innerText);
+          }
+          return out.slice(0, 4);
+        }""")
+    except Exception:
+        return []

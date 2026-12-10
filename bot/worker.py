@@ -7,7 +7,7 @@ import traceback
 from datetime import date, datetime
 from pathlib import Path
 
-from . import store, seek, linkedin, tailor
+from . import formfill, store, seek, linkedin, tailor
 from .common import applied_date, submit_external
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
@@ -188,18 +188,22 @@ class Worker:
             if not self._ensure_login(portal):
                 self.log(f"Skipping {portal}: not signed in.")
                 continue
+            # "graduate tester, junior qa test" = one search per phrase, not one search for all the words
+            phrases = [k.strip() for k in s["keywords"].split(",") if k.strip()]
             for loc in locations:
-                page = self._page()
-                try:
-                    if portal == "seek":
-                        jobs = seek.search(page, s["keywords"], loc, int(s["pages_per_search"]), self.log)
-                    else:
-                        jobs = linkedin.search(page, s["keywords"], loc, int(s["pages_per_search"]),
-                                               s["easy_apply_only"], self.log)
-                except Exception as e:
-                    self.log(f"✖ {portal} search in '{loc}' failed: {str(e).splitlines()[0][:160]} — moving on.")
-                    continue
-                total += store.upsert_jobs(jobs)
+                for kw in phrases:
+                    page = self._page()
+                    try:
+                        if portal == "seek":
+                            jobs = seek.search(page, kw, loc, int(s["pages_per_search"]), self.log)
+                        else:
+                            jobs = linkedin.search(page, kw, loc, int(s["pages_per_search"]),
+                                                   s["easy_apply_only"], self.log)
+                    except Exception as e:
+                        self.log(f"✖ {portal} search for '{kw}' in '{loc}' failed: "
+                                 f"{str(e).splitlines()[0][:160]} — moving on.")
+                        continue
+                    total += store.upsert_jobs(jobs)
         self.log(f"Search finished — {total} new jobs added.")
 
     def _apply(self, job_id, submit_now=False):
@@ -246,12 +250,15 @@ class Worker:
         page = ctx.new_page()  # own tab, so half-done applications stay open for you
         mod = seek if job["portal"] == "seek" else linkedin
         background = bool(s.get("background", True)) and not self._visible
+        formfill.SEEN_OPTIONS.clear()
         try:
             status, unanswered, final_page = mod.apply(page, ctx, job, profile, bool(s["auto_submit"]) or submit_now,
                                                        self.log, background=background)
         except Exception as e:
             status, unanswered, final_page = "error", [f"{e.__class__.__name__}: {str(e)[:120]}"], page
-        fields = {"status": status, "unanswered": unanswered, "updated": time.strftime("%Y-%m-%d %H:%M")}
+        fields = {"status": status, "unanswered": unanswered, "updated": time.strftime("%Y-%m-%d %H:%M"),
+                  # the choices offered for each unanswered question, shown as a drop-down on the Jobs tab
+                  "question_options": {q: formfill.SEEN_OPTIONS[q] for q in unanswered if q in formfill.SEEN_OPTIONS}}
         if status == "applied":
             # Use the date the site shows ("You applied on 29 Nov 2026") when it's an earlier application.
             try:

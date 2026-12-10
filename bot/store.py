@@ -119,29 +119,39 @@ def get_jobs():
         return _read("jobs.json", [])
 
 
-def prune_applied():
-    """Move jobs applied to before today out of the list and into applied_history.json.
-    The history is kept so a later search doesn't add (and apply to) the same job again."""
+def prune_jobs():
+    """Take jobs off the list for good:
+    - applied to before today -> applied_history.json
+    - skipped                 -> skipped_jobs.json
+    Both files are kept so a later search doesn't add the same job again."""
     today = date.today().isoformat()
+    keep = ("title", "company", "location", "portal", "url")
     with _lock:
         jobs = _read("jobs.json", [])
         old = [j for j in jobs if j.get("status") == "applied" and (j.get("applied_on") or today) < today]
-        if not old:
+        skipped = [j for j in jobs if j.get("status") == "skipped"]
+        if not old and not skipped:
             return 0
-        history = _read("applied_history.json", {})
-        for j in old:
-            history[j["id"]] = {k: j.get(k, "") for k in ("title", "company", "location", "portal", "url", "applied_on")}
-        _write("applied_history.json", history)
-        _write("jobs.json", [j for j in jobs if j not in old])
-        return len(old)
+        if old:
+            history = _read("applied_history.json", {})
+            for j in old:
+                history[j["id"]] = dict({k: j.get(k, "") for k in keep}, applied_on=j.get("applied_on", ""))
+            _write("applied_history.json", history)
+        if skipped:
+            gone = _read("skipped_jobs.json", {})
+            for j in skipped:
+                gone[j["id"]] = dict({k: j.get(k, "") for k in keep}, skipped_on=today)
+            _write("skipped_jobs.json", gone)
+        _write("jobs.json", [j for j in jobs if j not in old and j not in skipped])
+        return len(old) + len(skipped)
 
 
 def upsert_jobs(new_jobs):
-    """Add newly found jobs; keep status of ones we already know; skip ones applied to on an earlier day."""
+    """Add newly found jobs; keep status of ones we already know; leave out ones applied to earlier or skipped."""
     with _lock:
         jobs = _read("jobs.json", [])
         known = {j["id"]: j for j in jobs}
-        history = _read("applied_history.json", {})
+        history = {**_read("applied_history.json", {}), **_read("skipped_jobs.json", {})}
         added = 0
         for j in new_jobs:
             if j["id"] in history:
