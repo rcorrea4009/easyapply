@@ -3,7 +3,7 @@ import os
 import re
 from urllib.parse import quote_plus
 
-from .common import click_text, has_text_control, visible, wait_for_human, fill_external
+from .common import click_text, has_text_control, visible, wait_for_human, fill_external, open_external, apply_external
 from .formfill import fill_fields
 
 BASE = "https://www.linkedin.com"
@@ -124,17 +124,12 @@ def apply(page, context, job, profile, auto_submit, log, background=False):
 
     if "easy apply" not in text:
         log("LinkedIn: this job applies on the company website.")
-        if background:
-            return "external", ["Applies on the company's own website — open the job and apply there."], page
-        try:
-            with context.expect_page(timeout=15000) as pinfo:
-                btn.click()
-            ext = pinfo.value
-        except Exception:
-            click_text(page, r"^continue$", roles=("button", "link"))  # sometimes a share-profile prompt first
-            ext = context.pages[-1]
-        un = fill_external(ext, profile, job, log)
-        return "ready_for_review", un, ext
+        def go():
+            btn.click()
+            page.wait_for_timeout(1500)
+            click_text(page, r"^continue$", roles=("button",))  # sometimes a share-profile prompt first
+        ext = open_external(page, context, go, log)
+        return apply_external(ext, profile, job, auto_submit, log)
 
     btn.click()
     try:

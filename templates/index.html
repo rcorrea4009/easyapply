@@ -142,8 +142,8 @@
     <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
     <div class="switch"><input type="checkbox" id="tailor_docs"><label for="tailor_docs" style="margin:0;color:var(--ink)"><b>Write a new CV and cover letter for every job</b> (uses Claude — needs ANTHROPIC_API_KEY in .env)</label></div>
     <p class="muted">Before applying, the bot reads the job ad and rewrites your CV and letter to match it, using only facts from your real CV, in plain, natural language.</p>
-    <div class="switch"><input type="checkbox" id="auto_submit"><label for="auto_submit" style="margin:0;color:var(--ink)"><b>Submit automatically</b> (Seek Quick Apply &amp; LinkedIn Easy Apply only)</label></div>
-    <p class="muted">Off = the bot fills everything and stops on the final page. You'll see a <b>Review &amp; submit</b> button on the Jobs tab with a picture of the filled-in form; press Submit there. Jobs that apply on a company's own website are left for you.</p>
+    <div class="switch"><input type="checkbox" id="auto_submit"><label for="auto_submit" style="margin:0;color:var(--ink)"><b>Submit automatically</b></label></div>
+    <p class="muted">Off = the bot fills everything (on SEEK, LinkedIn and company websites) and stops on the final page. You'll see a <b>Review &amp; submit</b> button on the Jobs tab with a picture of the filled-in form; press Submit there. On = it sends applications straight away.</p>
     <div class="grid" style="margin-top:8px">
       <div><label>Max applications per day</label><input id="max_per_day" type="number" min="1"></div>
       <div><label>Result pages per search</label><input id="pages_per_search" type="number" min="1" max="10"></div>
@@ -298,9 +298,8 @@ function renderJobs() {
       <td>${esc(j.location)}</td>
       <td><span class="st ${j.status}">${LABEL[j.status] || j.status}</span></td>
       <td class="row">
-        ${done || ['ready_for_review','external'].includes(j.status) ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
+        ${done || j.status === 'ready_for_review' ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error','external'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
         ${j.status === 'ready_for_review' ? `<button class="btn primary small" onclick="openReview('${esc(j.id)}')">Review &amp; submit</button>` : ''}
-        ${j.status === 'external' ? `<a class="btn small" target="_blank" href="${esc(j.url)}">Open job</a>` : ''}
         ${['ready_for_review','needs_input','error','external'].includes(j.status) ? `<button class="btn small" onclick="mark('${esc(j.id)}','applied')">I submitted it</button>` : ''}
         <button class="btn small" onclick="${j.docs_ready ? `openDocs('${esc(j.id)}')` : `writeDocs('${esc(j.id)}')`}">${j.docs_ready ? 'View CV & letter' : 'Write CV & letter'}</button>
         ${done ? '' : `<button class="btn small" onclick="mark('${esc(j.id)}','skipped')">Skip</button>`}

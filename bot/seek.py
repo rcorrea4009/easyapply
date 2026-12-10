@@ -3,7 +3,7 @@ import os
 import re
 from urllib.parse import quote_plus, urlparse
 
-from .common import click_text, close_error_popups, has_text_control, visible, wait_for_human, fill_external
+from .common import click_text, close_error_popups, has_text_control, visible, wait_for_human, fill_external, open_external, apply_external
 from .formfill import fill_fields
 
 
@@ -169,13 +169,9 @@ def apply(page, context, job, profile, auto_submit, log, background=False):
 
     if not quick:
         log("SEEK: this job applies on the employer's website.")
-        if background:
-            return "external", ["Applies on the company's own website — open the job and apply there."], page
-        with context.expect_page(timeout=15000) as pinfo:
-            btn.click()
-        ext = pinfo.value
-        un = fill_external(ext, profile, job, log)
-        return "ready_for_review", un, ext
+        ext = open_external(page, context, btn.click, log)
+        # Company sites don't have your SEEK resume, so always upload your CV there
+        return apply_external(ext, dict(profile, _upload_files=True), job, auto_submit, log)
 
     btn.click()
     page.wait_for_timeout(3000)

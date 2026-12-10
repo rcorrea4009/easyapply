@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import store, seek, linkedin, tailor
+from .common import submit_external
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
 
@@ -259,6 +260,10 @@ class Worker:
                     final_page.close()
             except Exception:
                 pass
+        try:
+            fields["company_site"] = ("seek.com" not in final_page.url and "linkedin.com" not in final_page.url)
+        except Exception:
+            pass
         if status != "applied":
             try:
                 fields["stop_url"] = final_page.url
@@ -294,7 +299,7 @@ class Worker:
         if page is not None:
             self.busy = f"Submitting: {job['title']}"
             try:
-                ok = mod.submit(page, self.log)
+                ok = submit_external(page, self.log) if job.get("company_site") else mod.submit(page, self.log)
             except Exception as e:
                 self.log(f"  submit failed: {e}")
         if ok:
