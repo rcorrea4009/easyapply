@@ -40,6 +40,11 @@
   .portal { font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; }
   .portal.seek{background:#fde8f1;color:#c4126d} .portal.linkedin{background:#e6f0fa;color:#0a66c2}
   .q { font-size:12px; color:var(--warn); margin-top:4px; }
+  #attention { margin-top:10px; padding:10px 14px; border-radius:8px; background:#fff4e5; border:1px solid #f5c98a;
+               color:#7a3e00; font-weight:600; cursor:pointer; }
+  #attention:hover { background:#ffecd1; }
+  tr.attn td { background:#fffaf2; }
+  tr.attn td:first-child { box-shadow: inset 4px 0 0 #f59e0b; }
   .qbox { margin-top:6px; padding:8px 10px; background:#fffaf2; border:1px solid #f5dfbf; border-radius:8px; }
   .qrow { display:grid; grid-template-columns:1fr 200px; gap:8px; align-items:center; margin-bottom:4px; }
   .qa-in { padding:5px 8px; font-size:12px; }
@@ -73,7 +78,7 @@
       <button class="btn primary" onclick="findJobs()">Find jobs</button>
       <button class="btn" onclick="applySelected()">Apply to selected</button>
       <select id="filter" onchange="renderJobs()" style="width:auto">
-        <option value="">All statuses</option><option value="new">New</option>
+        <option value="">All statuses</option><option value="attention">⚠ Needs me</option><option value="new">New</option>
         <option value="ready_for_review">Ready for review</option><option value="needs_input">Needs your input</option>
         <option value="error">Error</option>
       </select>
@@ -84,6 +89,7 @@
       <button class="btn small" onclick="clearJobs()" title="Remove jobs you haven't applied to">Clear list</button>
     </div>
     <p class="muted" id="hint"></p>
+    <div id="attention" onclick="showAttention()" style="display:none"></div>
   </div>
   <div class="card" style="padding:0">
     <table>
@@ -283,8 +289,25 @@ function testLogin(p) { api('/api/login/'+p, {}); }
 let JOBS = [];
 const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped'};
 async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); }
+const NEEDS = j => ['needs_input', 'ready_for_review'].includes(j.status);
+function showAttention() { $('#filter').value = 'attention'; renderJobs(); window.scrollTo({top: 0, behavior: 'smooth'}); }
+let SEEN = null;
+function notifyNew(attn) {
+  const ids = new Set(attn.map(j => j.id + ':' + j.status));
+  if (SEEN === null) { SEEN = ids; return; }            // don't notify for ones already there when the page opened
+  const fresh = attn.filter(j => !SEEN.has(j.id + ':' + j.status));
+  SEEN = ids;
+  if (!fresh.length || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const j = fresh[0];
+  const n = new Notification(j.status === 'needs_input' ? 'A job needs your answer' : 'Ready for you to submit', {
+    body: `${j.title} — ${j.company}` + (fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ''), tag: 'jobbot' });
+  n.onclick = () => { window.focus(); showAttention(); n.close(); };
+}
+if ('Notification' in window && Notification.permission === 'default')
+  document.addEventListener('click', () => Notification.requestPermission(), {once: true});
 function renderJobs() {
   const f = $('#filter').value, pf = $('#pfilter').value, q = $('#q').value.toLowerCase();
+<<<<<<< HEAD
   const match = j => (!pf || j.portal === pf) && (!q || (j.title+' '+j.company).toLowerCase().includes(q));
   const rows = JOBS.filter(j => j.status !== 'applied' && (!f || j.status === f) && match(j));
   const applied = JOBS.filter(j => j.status === 'applied' && match(j));
@@ -295,6 +318,11 @@ function renderJobs() {
       <td><span class="st applied">${esc(j.applied_on === new Date().toLocaleDateString('en-CA') ? 'Today' : j.applied_on || '')}</span></td>
       <td class="row">${j.docs_ready ? `<button class="btn small" onclick="openDocs('${esc(j.id)}')">View CV &amp; letter</button>` : ''}</td></tr>`).join('')
     || '<tr><td colspan="4" class="muted" style="padding:14px">Nothing applied yet today.</td></tr>';
+=======
+  const ORDER = {needs_input:0, ready_for_review:1, error:2, external:2, applying:3, queued:3, new:4, applied:5, skipped:6};
+  const rows = JOBS.filter(j => (f === 'attention' ? NEEDS(j) : (!f || j.status === f)) && (!pf || j.portal === pf) && (!q || (j.title+' '+j.company).toLowerCase().includes(q)))
+                   .map((j, i) => [j, i]).sort((a, b) => ((ORDER[a[0].status] ?? 4) - (ORDER[b[0].status] ?? 4)) || (a[1] - b[1])).map(x => x[0]);
+>>>>>>> 68a73bed269c39c63026c09487a893111513545e
   const checked = new Set([...document.querySelectorAll('.pick:checked')].map(c => c.value));
   $('#jobrows').innerHTML = rows.map(j => {
     const tag = j.portal === 'seek' ? 'SEEK' : 'LinkedIn';
@@ -318,20 +346,26 @@ function renderJobs() {
            <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open on ${j.portal === 'seek' ? 'SEEK' : 'LinkedIn'}</a></div>`;
     }
     const done = j.status === 'applied';
-    return `<tr>
+    return `<tr class="${NEEDS(j) ? 'attn' : ''}">
       <td><input type="checkbox" class="pick" value="${esc(j.id)}" ${checked.has(j.id)?'checked':''} ${done?'disabled':''}></td>
       <td><span class="portal ${j.portal}">${tag}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a>${easy}<br><span class="muted">${esc(j.company)} ${j.salary ? '· '+esc(j.salary) : ''}</span>${qs}</td>
       <td>${esc(j.location)}</td>
       <td><span class="st ${j.status}">${LABEL[j.status] || j.status}</span></td>
-      <td class="row">
+      <td><div class="row">
         ${done || j.status === 'ready_for_review' ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error','external'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
         ${j.status === 'ready_for_review' ? `<button class="btn primary small" onclick="openReview('${esc(j.id)}')">Review &amp; submit</button>` : ''}
         ${['ready_for_review','needs_input','error','external'].includes(j.status) ? `<button class="btn small" onclick="mark('${esc(j.id)}','applied')">I submitted it</button>` : ''}
         <button class="btn small" onclick="${j.docs_ready ? `openDocs('${esc(j.id)}')` : `writeDocs('${esc(j.id)}')`}">${j.docs_ready ? 'View CV & letter' : 'Write CV & letter'}</button>
         ${done ? '' : `<button class="btn small" onclick="mark('${esc(j.id)}','skipped')">Skip</button>`}
-      </td></tr>`;
+      </div></td></tr>`;
   }).join('') || '<tr><td colspan="5" class="muted" style="padding:20px">Nothing here.</td></tr>';
   const n = s => JOBS.filter(j => j.status === s).length;
+  const attn = JOBS.filter(NEEDS), ni = attn.filter(j => j.status === 'needs_input').length, rr = attn.length - ni;
+  const parts = [ni && `${ni} need${ni === 1 ? 's' : ''} your answer`, rr && `${rr} ready for you to check & submit`].filter(Boolean);
+  $('#attention').style.display = attn.length && f !== 'attention' ? 'block' : 'none';
+  $('#attention').textContent = `⚠ ${parts.join(' · ')} — click to show only these`;
+  document.title = (attn.length ? `(${attn.length}) ` : '') + 'Job Auto-Apply';
+  notifyNew(attn);
   $('#hint').textContent = JOBS.length ? `${JOBS.length} jobs · ${n('applied')} applied · ${n('ready_for_review')} waiting for you to press Submit · ${n('needs_input')} need your input` : '';
 }
 function toggleAll(cb) { document.querySelectorAll('.pick:not(:disabled)').forEach(c => c.checked = cb.checked); }
