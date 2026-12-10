@@ -1,18 +1,61 @@
 """SEEK: login, search, and Quick Apply."""
 import os
 import re
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 from .common import click_text, has_text_control, visible, wait_for_human, fill_external
 from .formfill import fill_fields
 
 
-def base():
-    return "https://www." + os.getenv("SEEK_DOMAIN", "seek.com.au").strip().replace("www.", "")
+# SEEK now lives on au.seek.com / nz.seek.com (old seek.com.au / seek.co.nz redirect there).
+# We remember whichever site SEEK actually sends us to.
+_HOSTS = {}
+_NZ = re.compile(r"\b(nz|new zealand|auckland|wellington|christchurch|hamilton|tauranga|dunedin|"
+                 r"palmerston north|napier|hastings|nelson|rotorua|new plymouth|whangarei|invercargill|"
+                 r"queenstown|porirua|lower hutt|upper hutt|petone|wairarapa|canterbury|otago|waikato|"
+                 r"bay of plenty|northland|southland|taranaki|manawatu|hawke'?s bay|marlborough)\b", re.I)
+
+
+def region_for(location=""):
+    if location and _NZ.search(location):
+        return "nz"
+    if location:
+        return "au"
+    return "nz" if "nz" in os.getenv("SEEK_DOMAIN", "").lower() else "au"
+
+
+def base(region=None):
+    region = region or region_for()
+    return _HOSTS.get(region) or f"https://{region}.seek.com"
+
+
+def goto(page, url):
+    """page.goto that copes with SEEK redirecting to another of its sites mid-load."""
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+    except Exception as e:
+        if "interrupted by another navigation" not in str(e):
+            raise
+        page.wait_for_load_state("domcontentloaded")
+    want, got = urlparse(url), urlparse(page.url)
+    if "seek" in got.netloc and got.netloc != want.netloc:
+        new_base = f"{got.scheme}://{got.netloc}"
+        for r in ("au", "nz"):
+            h = want.hostname or ""
+            if h.startswith(r + ".") or h.endswith("." + r):
+                _HOSTS[r] = new_base
+        if want.path not in ("", "/") and got.path != want.path:
+            target = new_base + want.path + (("?" + want.query) if want.query else "")
+            try:
+                page.goto(target, wait_until="domcontentloaded")
+            except Exception as e:
+                if "interrupted by another navigation" not in str(e):
+                    raise
+                page.wait_for_load_state("domcontentloaded")
 
 
 def is_logged_in(page):
-    page.goto(base() + "/", wait_until="domcontentloaded")
+    goto(page, base() + "/")
     page.wait_for_timeout(2000)
     return not has_text_control(page, r"^sign in$")
 
@@ -49,14 +92,23 @@ def login(page, log):
 
 def search(page, keywords, location, pages, log):
     jobs = []
+    region = region_for(location)
+    slug = lambda t: re.sub(r"[^A-Za-z0-9]+", "-", t).strip("-")
     for pg in range(1, pages + 1):
-        url = f"{base()}/jobs?keywords={quote_plus(keywords)}&where={quote_plus(location)}&page={pg}"
         log(f"SEEK: searching '{keywords}' in '{location}' (page {pg})")
-        page.goto(url, wait_until="domcontentloaded")
-        try:
-            page.wait_for_selector("article[data-job-id], article[data-automation*='Job']", timeout=15000)
-        except Exception:
-            log("SEEK: no results on this page.")
+        urls = [f"{base(region)}/jobs?keywords={quote_plus(keywords)}&where={quote_plus(location)}&page={pg}",
+                f"{base(region)}/{slug(keywords)}-jobs" + (f"/in-{slug(location)}" if location else "") + f"?page={pg}"]
+        found = False
+        for url in urls:
+            goto(page, url)
+            try:
+                page.wait_for_selector("article[data-job-id], article[data-automation*='Job']", timeout=15000)
+                found = True
+                break
+            except Exception:
+                continue
+        if not found:
+            log(f"SEEK: no results on this page ({page.url[:80]}).")
             break
         cards = page.evaluate("""() => Array.from(document.querySelectorAll('article[data-job-id], article[data-automation$="Job"]')).map(a => {
             const q = s => { const n = a.querySelector(s); return n ? n.innerText.trim() : ''; };
@@ -73,7 +125,7 @@ def search(page, keywords, location, pages, log):
             jobs.append({
                 "id": f"seek-{c['id']}", "portal": "seek", "title": c["title"], "company": c["company"],
                 "location": c["location"], "salary": c.get("salary", ""),
-                "url": f"{base()}/job/{c['id']}", "easy_apply": None, "search_location": location,
+                "url": f"{base(region)}/job/{c['id']}", "easy_apply": None, "search_location": location,
             })
         if not has_text_control(page, r"^next$"):
             break
@@ -82,7 +134,7 @@ def search(page, keywords, location, pages, log):
 
 
 def get_description(page, job):
-    page.goto(job["url"], wait_until="domcontentloaded")
+    goto(page, job["url"])
     page.wait_for_timeout(2500)
     loc = page.locator('[data-automation="jobAdDetails"]')
     text = loc.first.inner_text() if loc.count() else page.locator("main, body").first.inner_text()
@@ -92,7 +144,7 @@ def get_description(page, job):
 def apply(page, context, job, profile, auto_submit, log):
     """Returns (status, unanswered, final_page)."""
     profile = dict(profile, _portal="seek")
-    page.goto(job["url"], wait_until="domcontentloaded")
+    goto(page, job["url"])
     page.wait_for_timeout(2500)
     btn = page.locator('a[data-automation="job-detail-apply"], [data-automation="job-detail-apply"]').first
     if not visible(btn):

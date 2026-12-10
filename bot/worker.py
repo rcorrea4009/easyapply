@@ -153,11 +153,15 @@ class Worker:
                 continue
             for loc in locations:
                 page = self._page()
-                if portal == "seek":
-                    jobs = seek.search(page, s["keywords"], loc, int(s["pages_per_search"]), self.log)
-                else:
-                    jobs = linkedin.search(page, s["keywords"], loc, int(s["pages_per_search"]),
-                                           s["easy_apply_only"], self.log)
+                try:
+                    if portal == "seek":
+                        jobs = seek.search(page, s["keywords"], loc, int(s["pages_per_search"]), self.log)
+                    else:
+                        jobs = linkedin.search(page, s["keywords"], loc, int(s["pages_per_search"]),
+                                               s["easy_apply_only"], self.log)
+                except Exception as e:
+                    self.log(f"✖ {portal} search in '{loc}' failed: {str(e).splitlines()[0][:160]} — moving on.")
+                    continue
                 total += store.upsert_jobs(jobs)
         self.log(f"Search finished — {total} new jobs added.")
 

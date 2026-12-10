@@ -1,5 +1,6 @@
 """Tiny JSON-file storage for profile, settings, jobs and the application log."""
 import json
+import re
 import threading
 from datetime import date
 from pathlib import Path
@@ -72,15 +73,29 @@ def _write(name, data):
     tmp.replace(p)
 
 
+def clean_path(p):
+    """Turn 'file:///C:/Users/me/CV.pdf' or '"C:\\...\\CV.pdf"' into a normal file path."""
+    from urllib.parse import unquote
+    p = (p or "").strip().strip('"').strip("'")
+    if p.lower().startswith("file:"):
+        p = unquote(re.sub(r"^file:/*", "", p, flags=re.I))
+        if not re.match(r"^[A-Za-z]:", p):
+            p = "/" + p
+    return p
+
+
 def get_profile():
     with _lock:
-        return _read("profile.json", DEFAULT_PROFILE)
+        prof = _read("profile.json", DEFAULT_PROFILE)
+    prof["resume_path"] = clean_path(prof.get("resume_path"))
+    return prof
 
 
 def save_profile(data):
     with _lock:
         cur = _read("profile.json", DEFAULT_PROFILE)
         cur.update({k: v for k, v in data.items() if k in DEFAULT_PROFILE})
+        cur["resume_path"] = clean_path(cur.get("resume_path"))
         _write("profile.json", cur)
         return cur
 
