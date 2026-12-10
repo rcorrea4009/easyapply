@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import store, seek, linkedin, tailor
-from .common import submit_external
+from .common import applied_date, submit_external
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
 
@@ -253,7 +253,12 @@ class Worker:
             status, unanswered, final_page = "error", [f"{e.__class__.__name__}: {str(e)[:120]}"], page
         fields = {"status": status, "unanswered": unanswered, "updated": time.strftime("%Y-%m-%d %H:%M")}
         if status == "applied":
-            fields["applied_on"] = date.today().isoformat()
+            # Use the date the site shows ("You applied on 29 Nov 2026") when it's an earlier application.
+            try:
+                shown = applied_date(final_page)
+            except Exception:
+                shown = None
+            fields["applied_on"] = shown or date.today().isoformat()
             try:
                 page.close()
                 if final_page is not page:

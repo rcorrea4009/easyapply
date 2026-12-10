@@ -3,7 +3,7 @@ import os
 import re
 from urllib.parse import quote_plus, urlparse
 
-from .common import click_text, close_error_popups, has_text_control, visible, wait_for_human, fill_external, open_external, apply_external
+from .common import applied_date, click_text, close_error_popups, has_text_control, visible, wait_for_human, fill_external, open_external, apply_external
 from .formfill import fill_fields
 
 
@@ -158,6 +158,10 @@ def apply(page, context, job, profile, auto_submit, log, background=False):
     profile = dict(profile, _portal="seek", _upload_files=bool(profile.get("_tailored")))
     goto(page, job["url"])
     page.wait_for_timeout(2500)
+    when = applied_date(page)  # e.g. "You applied on 29 Nov 2026"
+    if when:
+        log(f"SEEK: you already applied for this job on {when} — moving it to Applied.")
+        return "applied", [], page
     btn = page.locator('a[data-automation="job-detail-apply"], [data-automation="job-detail-apply"]').first
     if not visible(btn):
         if has_text_control(page, r"applied|you applied"):

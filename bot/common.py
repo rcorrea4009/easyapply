@@ -56,6 +56,43 @@ def close_error_popups(page, log=print):
         pass
 
 
+_MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun",
+                                        "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
+def applied_date(page):
+    """If the job page says you've already applied ("You applied on 29 Nov 2026", "Applied 3 days ago"),
+    return that date as YYYY-MM-DD, otherwise None."""
+    from datetime import date, datetime, timedelta
+    try:
+        text = page.locator("body").inner_text()[:30000]
+    except Exception:
+        return None
+    m = re.search(r"\bapplied on (\d{1,2})(?:st|nd|rd|th)? ([a-z]{3,9})\.?,? (\d{4})", text, re.I)
+    if m:
+        day, mon, year = m.group(1), m.group(2), m.group(3)
+    else:
+        m = re.search(r"\bapplied on ([a-z]{3,9})\.? (\d{1,2})(?:st|nd|rd|th)?,? (\d{4})", text, re.I)
+        if m:
+            mon, day, year = m.group(1), m.group(2), m.group(3)
+    if m and mon[:3].lower() in _MONTHS:
+        try:
+            return date(int(year), _MONTHS[mon[:3].lower()], int(day)).isoformat()
+        except ValueError:
+            pass
+    m = re.search(r"\b(?:you )?applied (today|yesterday)\b", text, re.I)
+    if m:
+        return (date.today() - timedelta(days=m.group(1).lower() == "yesterday")).isoformat()
+    m = re.search(r"\b(?:you )?applied (\d+|an?|one) (second|minute|hour|day|week|month)s? ago", text, re.I)
+    if m:
+        n = 1 if not m.group(1).isdigit() else int(m.group(1))
+        per = {"second": 0, "minute": 0, "hour": 0, "day": 1, "week": 7, "month": 30}[m.group(2).lower()]
+        if m.group(2).lower() == "hour":
+            return (datetime.now() - timedelta(hours=n)).date().isoformat()
+        return (date.today() - timedelta(days=n * per)).isoformat()
+    return None
+
+
 def wait_for_human(page, is_done, log, what, timeout=300):
     """Pause while you solve a captcha / 2-step code / manual login in the browser window."""
     log(f"⏸  {what} — please finish it in the browser window (waiting up to {timeout // 60} min)…")
