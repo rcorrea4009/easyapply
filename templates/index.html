@@ -307,9 +307,10 @@ if ('Notification' in window && Notification.permission === 'default')
   document.addEventListener('click', () => Notification.requestPermission(), {once: true});
 function renderJobs() {
   const f = $('#filter').value, pf = $('#pfilter').value, q = $('#q').value.toLowerCase();
-<<<<<<< HEAD
   const match = j => (!pf || j.portal === pf) && (!q || (j.title+' '+j.company).toLowerCase().includes(q));
-  const rows = JOBS.filter(j => j.status !== 'applied' && (!f || j.status === f) && match(j));
+  const ORDER = {needs_input:0, ready_for_review:1, error:2, external:2, applying:3, queued:3, new:4, skipped:6};
+  const rows = JOBS.filter(j => j.status !== 'applied' && (f === 'attention' ? NEEDS(j) : (!f || j.status === f)) && match(j))
+                   .map((j, i) => [j, i]).sort((a, b) => ((ORDER[a[0].status] ?? 4) - (ORDER[b[0].status] ?? 4)) || (a[1] - b[1])).map(x => x[0]);
   const applied = JOBS.filter(j => j.status === 'applied' && match(j));
   $('#applied-n').textContent = applied.length ? `(${applied.length})` : '';
   $('#appliedrows').innerHTML = applied.map(j => `<tr>
@@ -318,11 +319,6 @@ function renderJobs() {
       <td><span class="st applied">${esc(j.applied_on === new Date().toLocaleDateString('en-CA') ? 'Today' : j.applied_on || '')}</span></td>
       <td class="row">${j.docs_ready ? `<button class="btn small" onclick="openDocs('${esc(j.id)}')">View CV &amp; letter</button>` : ''}</td></tr>`).join('')
     || '<tr><td colspan="4" class="muted" style="padding:14px">Nothing applied yet today.</td></tr>';
-=======
-  const ORDER = {needs_input:0, ready_for_review:1, error:2, external:2, applying:3, queued:3, new:4, applied:5, skipped:6};
-  const rows = JOBS.filter(j => (f === 'attention' ? NEEDS(j) : (!f || j.status === f)) && (!pf || j.portal === pf) && (!q || (j.title+' '+j.company).toLowerCase().includes(q)))
-                   .map((j, i) => [j, i]).sort((a, b) => ((ORDER[a[0].status] ?? 4) - (ORDER[b[0].status] ?? 4)) || (a[1] - b[1])).map(x => x[0]);
->>>>>>> 68a73bed269c39c63026c09487a893111513545e
   const checked = new Set([...document.querySelectorAll('.pick:checked')].map(c => c.value));
   $('#jobrows').innerHTML = rows.map(j => {
     const tag = j.portal === 'seek' ? 'SEEK' : 'LinkedIn';

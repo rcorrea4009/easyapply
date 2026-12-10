@@ -72,16 +72,79 @@ def wait_for_human(page, is_done, log, what, timeout=300):
     return False
 
 
-_APPLY_EXACT = (r"^(apply( now| online| here| for this (job|role|position))?|start (your )?application|"
-                r"i'?m interested|begin application)$")
-_APPLY_WORD = re.compile(r"\bapply\b", re.I)
-_APPLY_SKIP = re.compile(r"with (seek|linkedin|indeed)|how to apply|apply filter|job alert|applied", re.I)
+_FORM_SEL = ("input[type=file], input[autocomplete=given-name], input[name*=first i], "
+             "input[id*=first i], input[name*=fname i]")
+# Words/links that mention "apply" but aren't the company's own Apply button.
+_APPLY_SKIP = (r"with (seek|linkedin|indeed)|how to apply|applied|apply filter|job alert|by e-?mail|via e-?mail|"
+               r"save (this )?job|share|refer a friend|(all|other|more|similar) (jobs|roles|openings|positions)|"
+               r"^(back|home|careers|jobs|search)$")
+_SKIP_HOSTS = r"//([^/]*\.)?(seek|linkedin|indeed|facebook|twitter|x)\.(com|co)(\.[a-z]{2})?(:\d+)?/"
+# Applicant-tracking systems companies send you to for the actual form.
+_ATS = (r"lever\.co|greenhouse\.io|myworkdayjobs|workday|smartrecruiters|bamboohr\.com|workable\.com|pageuppeople|"
+        r"jobadder|ashbyhq|teamtailor|recruitee|jobvite|icims|successfactors|taleo|livehire|applynow\.net\.au|"
+        r"elmotalent|employmenthero|breezy\.hr|personio|jazzhr|applytojob|rippling|dayforce|scouttalent|"
+        r"martianlogic|expr3ss|apply\.")
+
+# Runs inside the page: reads every clickable thing and scores how likely it is to be the Apply button.
+_SCAN_JS = r"""([skipSrc, hostSrc, atsSrc]) => {
+  const skip = new RegExp(skipSrc, 'i'), badHost = new RegExp(hostSrc, 'i'), ats = new RegExp(atsSrc, 'i');
+  const exact = /^(apply( now| online| here| today| for (this|the) (job|role|position))?|start (your |my )?application|begin (your )?application|i'?m interested|submit (an |your )?application)$/i;
+  const out = [];
+  let n = 0;
+  const els = document.querySelectorAll('a, button, [role=button], [role=link], input[type=submit], input[type=button], ' +
+                                        '[onclick], [class*=apply i], [id*=apply i], [data-automation*=apply i]');
+  for (const el of els) {
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+    if (r.width < 4 || r.height < 4 || cs.visibility === 'hidden' || cs.display === 'none') continue;
+    const text = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim();
+    const label = [text, el.getAttribute('aria-label') || '', el.getAttribute('title') || ''].join(' ').trim();
+    let href = el.closest('a') ? el.closest('a').href : '';
+    if (/^(javascript|mailto|tel):/i.test(href) || href.endsWith('#')) href = '';
+    if (skip.test(label) || (href && badHost.test(href))) continue;
+    let score = 0;
+    if (exact.test(text)) score = 100;
+    else if (/\bapply\b/i.test(label) && text.length <= 40) score = 80;
+    else if (/\b(apply|application)\b/i.test(label) && text.length <= 60) score = 50;
+    if (href) {
+      if (/\/apply\b|applynow|apply-now|\/application\b|jobapply|\/applications\/new/i.test(href)) score += 30;
+      if (ats.test(href) && text.length <= 40) score += 20;
+    }
+    if (!score) continue;
+    const id = 'jb' + (n++);
+    el.setAttribute('data-jb-apply', id);
+    out.push({id, text: text.slice(0, 60), href, score});
+  }
+  return out;
+}"""
 
 
 def _looks_like_form(page):
     """True when the application form itself is already showing (not just the job description)."""
-    return page.locator("input[type=file], input[autocomplete=given-name], input[name*=first i], "
-                        "input[id*=first i], input[name*=fname i]").count() > 0
+    return page.locator(_FORM_SEL).count() > 0
+
+
+def _form_in_frame(page):
+    """If the form sits in an embedded frame (common with job-application systems), return that frame's URL."""
+    for fr in page.frames[1:]:
+        try:
+            if fr.url.startswith("http") and fr.locator(_FORM_SEL).count():
+                return fr.url
+        except Exception:
+            pass
+    return None
+
+
+def find_apply_targets(page):
+    """Read the page (and any embedded frames) and return Apply candidates, best first."""
+    found = []
+    for fr in page.frames:
+        try:
+            for c in fr.evaluate(_SCAN_JS, [_APPLY_SKIP, _SKIP_HOSTS, _ATS]):
+                found.append((c, fr))
+        except Exception:
+            pass
+    found.sort(key=lambda x: (-x[0]["score"], len(x[0]["text"])))
+    return found
 
 
 def dismiss_cookie_banner(page, log=print):
@@ -104,40 +167,46 @@ def dismiss_cookie_banner(page, log=print):
 def click_apply_button(page, log=print):
     """On a company job page that shows the description first, click its own Apply button.
     Returns the page the application form opened on (same tab or a new one)."""
-    if _looks_like_form(page):
-        return page
-    dismiss_cookie_banner(page, log)
-    before = len(page.context.pages)
-    clicked = click_text(page, _APPLY_EXACT)
-    if not clicked:
-        # Fall back to any visible button/link with the word "apply" on it, e.g. "Apply for This Job".
-        cands = page.locator("button, a, [role=button], input[type=submit], input[type=button]").filter(has_text=_APPLY_WORD)
-        inputs = page.locator("input[type=submit][value*=apply i], input[type=button][value*=apply i]")
-        for loc in (cands, inputs):
-            for i in range(min(loc.count(), 15)):
-                item = loc.nth(i)
-                try:
-                    name = ((item.inner_text() or "") or (item.get_attribute("value") or "")).strip()
-                    if len(name) > 40 or _APPLY_SKIP.search(name) or not item.is_visible():
-                        continue
-                    item.click()
-                    clicked = True
-                    break
-                except Exception:
-                    pass
-            if clicked:
-                break
-    if not clicked:
-        return page
-    log("  clicked the company's Apply button")
-    page.wait_for_timeout(3500)
-    if len(page.context.pages) > before:
-        page = page.context.pages[-1]
+    def settle(p):
         try:
-            page.wait_for_load_state("domcontentloaded", timeout=30000)
+            p.wait_for_load_state("domcontentloaded", timeout=30000)
         except Exception:
             pass
-        page.wait_for_timeout(2000)
+        p.wait_for_timeout(2000)
+
+    for hop in range(3):  # e.g. company job page -> its job-application system -> the form
+        if _looks_like_form(page):
+            return page
+        frame_url = _form_in_frame(page)
+        if frame_url:
+            log("  the form is in an embedded frame — opening it directly")
+            page.goto(frame_url, wait_until="domcontentloaded")
+            settle(page)
+            return page
+        dismiss_cookie_banner(page, log)
+        targets = find_apply_targets(page)
+        if not targets:
+            if hop == 0:
+                log("  read the page but found no Apply button or apply link")
+            return page
+        c, fr = targets[0]
+        log(f"  found Apply on the page: “{c['text'] or c['href'][:70]}” — opening it")
+        before_pages, before_url = len(page.context.pages), page.url
+        snap = page.locator("body").inner_text()[:4000]
+        try:
+            fr.locator(f'[data-jb-apply="{c["id"]}"]').first.click(timeout=8000)
+            page.wait_for_timeout(3500)
+        except Exception:
+            pass
+        if len(page.context.pages) > before_pages:
+            page = page.context.pages[-1]
+            settle(page)
+        elif page.url == before_url and not _looks_like_form(page):
+            if c["href"].startswith("http") and c["href"].split("#")[0] != before_url.split("#")[0]:
+                page.goto(c["href"], wait_until="domcontentloaded")  # the click did nothing; follow the link
+                settle(page)
+            elif page.locator("body").inner_text()[:4000] == snap:
+                return page  # nothing changed; don't keep clicking the same thing
     return page
 
 
