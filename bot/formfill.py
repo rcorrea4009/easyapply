@@ -6,6 +6,8 @@ Fields it can't answer are returned so the UI can show them to you.
 """
 import re
 
+from . import answerer
+
 # JS that finds visible, fillable fields and tags each with data-jb-idx.
 _COLLECT_JS = r"""
 (root) => {
@@ -13,8 +15,14 @@ _COLLECT_JS = r"""
   const vis = el => {
     const r = el.getBoundingClientRect();
     const s = getComputedStyle(el);
-    return (r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none')
-        || (el.type === 'radio' || el.type === 'checkbox' || el.type === 'file');
+    if ((r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none')
+        || (el.type === 'radio' || el.type === 'checkbox' || el.type === 'file')) return true;
+    // a styled drop-down: the real <select> is hidden and a widget is drawn next to it ("Please Select ▾")
+    if (el.tagName === 'SELECT' && el.options.length > 1 && el.parentElement) {
+      const pr = el.parentElement.getBoundingClientRect();
+      return pr.width > 0 && pr.height > 0 && getComputedStyle(el.parentElement).visibility !== 'hidden';
+    }
+    return false;
   };
   const txt = el => (el ? (el.innerText || el.textContent || '') : '').replace(/\s+/g, ' ').trim();
   // placeholder words that aren't the question ("Select...", "Choose one", "Search")
@@ -80,6 +88,8 @@ _COLLECT_JS = r"""
     const type = (el.type || el.tagName).toLowerCase();
     if (['hidden', 'submit', 'button', 'image', 'reset', 'search'].includes(type)) continue;
     if (el.disabled || !vis(el)) continue;
+    // passwords are filled only from your .env by the sign-in code — never treated as a question
+    if (type === 'password') continue;
     // robot traps ("This input is for robots only") — filling these gets the application flagged as a bot
     if (el.getAttribute('data-automation-id') === 'beecatcher' ||
         /robots? only|leave (this|it)( field| box)? (blank|empty)|do not (fill|enter)|honeypot/i.test(labelOf(el))) continue;
@@ -115,12 +125,42 @@ _COLLECT_JS = r"""
     }
     out.push(f);
   }
+  // Tick-boxes under one question ("Which practice(s) are you interested in?") form a multiple-choice question.
+  // They often have different names, so group them by the smallest box on the page that holds two or more.
+  const groups = new Map();
+  for (const f of out) {
+    if (f.kind !== 'checkbox') continue;
+    const el = root.querySelector(`[data-jb-idx="${f.idx}"]`);
+    let p = el && el.parentElement;
+    while (p && p !== document.body && p.querySelectorAll('input[type=checkbox]').length < 2) p = p.parentElement;
+    if (!p || p === document.body) continue;
+    if (!groups.has(p)) groups.set(p, []);
+    groups.get(p).push({ idx: f.idx, text: (f.label || '').split(' | ')[0], checked: f.checked, required: f.required });
+  }
+  for (const [box, opts] of groups) {
+    if (opts.length < 2) continue;
+    // skip a question the site hides for now (judge by the options' labels: styled tick-boxes are often 0×0)
+    const shown = opts.some(o => {
+      const e = root.querySelector(`[data-jb-idx="${o.idx}"]`);
+      const t = (e && e.labels && e.labels[0]) || e;
+      const r = t ? t.getBoundingClientRect() : { width: 0, height: 0 };
+      return r.width > 0 && r.height > 0 && getComputedStyle(t).visibility !== 'hidden';
+    });
+    if (!shown) continue;
+    const q = nearbyQuestion(box) || '';
+    if (!q) continue;
+    out.push({ kind: 'checkgroup', label: q, options: opts, checked: opts.some(o => o.checked),
+               required: opts.some(o => o.required) || /\*/.test(q) });
+  }
   window.__jbIdx = idx;
   return out;
 }
 """
 
 YES = "Yes"
+# tick-box groups the bot never answers for you
+_NO_TICK = (r"agree|consent|terms|privacy|policy|declar|acknowledg|marketing|newsletter|subscri|notif|"
+            r"job alert|sms|remember (me|username)|keep me|send me|receive")
 NO = "No"
 
 
@@ -148,6 +188,8 @@ RULES = [
     (r"country (phone |calling |dial(l?ing)? )?code|dial(l?ing)? code|calling code|phone code|country prefix",
      lambda c: dial_code(c.get("country"))),
     (r"extension|\bext\b", None),  # leave phone extensions blank
+    # a street address or visa details aren't in your details: leave them to Claude / you, never "Wellington" / "Yes"
+    (r"street|house (no|number)|address line|unit number|visa (type|sub ?class|number|expiry|grant)", None),
     (r"phone|mobile|contact number|telephone", "phone"),
     (r"post\s*code|postal|zip", "postcode"),
     (r"where are you (located|based)|are you based (near|in)|where do you (currently )?live",
@@ -190,6 +232,8 @@ def answer_for(label, profile, job=None):
     low = (label or "").lower()
     for item in profile.get("custom_answers") or []:
         m = (item.get("match") or "").strip().lower()
+        if re.search(r"pass ?word|passcode|\bpin\b", m):
+            continue  # saved passwords are never typed into question boxes (or logged)
         if m and m in low:
             return _fmt(item.get("answer", ""), ctx)
     for pat, key in RULES:
@@ -213,7 +257,7 @@ def pick_option(options, answer):
         return None
     a = answer.strip().lower()
     texts = [(o, (o.get("text") or "").strip().lower()) for o in options]
-    texts = [(o, t) for o, t in texts if t and not re.match(r"^(select|choose|please)", t)]
+    texts = [(o, t) for o, t in texts if t and not re.match(r"^(select|choose|please|no selection|none selected|not selected|-+)", t)]
     for o, t in texts:
         if t == a:
             return o
@@ -235,7 +279,9 @@ def pick_option(options, answer):
     if n is not None:
         best = None
         for o, t in texts:
-            nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", t)]
+            # "$70,000 - $80,000" -> 70000, 80000; "70k" -> 70000
+            nums = [float(x) * (1000 if k else 1)
+                    for x, k in re.findall(r"(\d+(?:\.\d+)?)\s*(k\b)?", t.replace(",", ""))]
             if not nums:
                 continue
             if len(nums) >= 2 and nums[0] <= n <= nums[1]:
@@ -274,7 +320,8 @@ SEEN_OPTIONS = {}
 
 
 def _remember_options(question, texts):
-    texts = [t for t in dict.fromkeys(t.strip() for t in texts) if t and not re.match(r"^(select|choose|please)", t, re.I)]
+    texts = [t for t in dict.fromkeys(t.strip() for t in texts)
+             if t and not re.match(r"^(select|choose|please|no selection|none selected|not selected|-+)", t, re.I)]
     if texts:
         SEEN_OPTIONS[question] = texts[:60]
 
@@ -328,7 +375,12 @@ def _pick_from_dropdown(page, box, answer):
     return None
 
 
-def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=False):
+def _sig(f):
+    # by question, not by box number: some sites (Dayforce) redraw their boxes, which renumbers them
+    return (f["kind"], (f.get("label") or "").split(" | ")[0][:80] or f.get("idx"))
+
+
+def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=False, _depth=0, _seen=None):
     """Fill everything we can. Returns list of unanswered question labels (required ones).
     strict=True treats every question as required - for forms (like SEEK's) that insist on answers
     without marking the questions as required."""
@@ -337,18 +389,32 @@ def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=F
     fields = page.evaluate(_COLLECT_JS, handle)
     if strict:
         for f in fields:
-            if f["kind"] in ("text", "textarea", "select", "radio"):
+            if f["kind"] in ("text", "textarea", "select", "radio", "checkgroup"):
                 f["required"] = True
     unanswered = []
     scope = page
+    shown = log
+
+    def log(msg):
+        # remember what was just filled, so Claude can tell which section a later box is in
+        m = re.match(r"^\s+(?:Claude answered: )?(.+?) -> (.+)$", msg)
+        if m and not msg.lstrip().startswith(("uploaded", "Claude answered")):
+            answerer.recent.append((m.group(1)[:80], m.group(2)[:80]))
+        shown(msg)
 
     def el(idx):
         return scope.locator(f'[data-jb-idx="{idx}"]').first
 
     uploaded = set()
+    done = set()  # questions already answered this pass
     for f in fields:
         label = f.get("label", "")
         short = label.split(" | ")[0][:120]
+        if f["kind"] != "file" and short in done:
+            continue  # a hidden twin of a drop-down we already answered (Greenhouse has one per question)
+        if "*" in short or "✱" in short:
+            f["required"] = True  # many sites only mark required questions with a star in the label
+        missing = len(unanswered)
         try:
             if f["kind"] == "file":
                 low = label.lower()
@@ -380,6 +446,9 @@ def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=F
                     continue
                 ans = answer_for(label, profile, job)
                 opt = pick_option(f["options"], ans) if ans else None
+                if not opt:
+                    ans = answerer.answer(short, [o["text"] for o in f["options"]], log=log)
+                    opt = pick_option(f["options"], ans) if ans else None
                 if opt:
                     try:
                         el(opt["idx"]).check(force=True, timeout=5000)
@@ -399,13 +468,38 @@ def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=F
             if f["kind"] == "checkbox":
                 continue  # never tick consent/terms boxes for you
 
+            if f["kind"] == "checkgroup":
+                texts = [o["text"] for o in f["options"]]
+                # consent / marketing / job-alert groups are never ticked for you
+                if f.get("checked") or re.search(_NO_TICK, short + " " + " ".join(texts), re.I):
+                    continue
+                ans = answer_for(label, profile, job) or answerer.answer(short, texts, log=log, multi=True)
+                picks = [o for part in re.split(r"\s*[|;]\s*", ans or "") if part
+                         for o in [pick_option(f["options"], part)] if o]
+                for o in {o["idx"]: o for o in picks}.values():
+                    el(o["idx"]).check(force=True, timeout=5000)
+                if picks:
+                    log(f"  {short} -> {' | '.join(o['text'] for o in picks)[:60]}")
+                elif f.get("required"):
+                    _remember_options(short, texts)
+                    unanswered.append(short)
+                continue
+
             if f["kind"] == "select":
                 if f.get("value"):
                     continue
                 ans = answer_for(label, profile, job)
                 opt = pick_option(f["options"], ans) if ans else None
+                if not opt and f.get("required"):
+                    ans = answerer.answer(short, [o["text"] for o in f["options"]], log=log)
+                    opt = pick_option(f["options"], ans) if ans else None
                 if opt:
-                    el(f["idx"]).select_option(value=opt["value"])
+                    try:
+                        el(f["idx"]).select_option(value=opt["value"], timeout=5000)
+                    except Exception:
+                        # a hidden <select> behind a styled widget: set it directly and tell the page it changed
+                        el(f["idx"]).evaluate("(e, v) => { e.value = v; e.dispatchEvent(new Event('change', {bubbles: true})); }",
+                                              opt["value"])
                     log(f"  {short} -> {opt['text']}")
                 elif f.get("required"):
                     _remember_options(short, [o["text"] for o in f["options"]])
@@ -416,6 +510,13 @@ def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=F
             if (f.get("value") or "").strip():
                 continue
             ans = answer_for(label, profile, job)
+            if not ans and f.get("required") and answerer.available():
+                box = el(f["idx"])
+                if _is_search_dropdown(box) or f.get("readonly"):
+                    choices = _peek_dropdown(page, box)
+                    ans = answerer.answer(short, choices, log=log) if choices else None
+                else:
+                    ans = answerer.answer(short, None, log=log)
             if ans:
                 if f.get("type") == "number":
                     n = _num(ans)
@@ -464,4 +565,20 @@ def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=F
             log(f"  could not fill '{short}': {e.__class__.__name__}")
             if f.get("required"):
                 unanswered.append(short)
+        finally:
+            if len(unanswered) == missing and f["kind"] in ("text", "textarea", "select", "radio", "checkgroup"):
+                done.add(short)
+    unanswered = [q for q in dict.fromkeys(unanswered) if q not in done]
+    # Answers often reveal follow-up questions ("attended university? Yes" -> "Which university?"): fill those too
+    seen = (_seen or set()) | {_sig(f) for f in fields}
+    if _depth < 3 and done:
+        page.wait_for_timeout(800)
+        try:
+            new = [f for f in page.evaluate(_COLLECT_JS, handle) if _sig(f) not in seen and f["kind"] != "checkbox"]
+        except Exception:
+            new = []
+        if new:
+            more = fill_fields(page, profile, job, root_selector, log=shown, strict=strict, _depth=_depth + 1, _seen=seen)
+            unanswered = list(dict.fromkeys(unanswered + more))
+    # a question answered through one of its boxes is answered, even if a twin box was listed first
     return unanswered

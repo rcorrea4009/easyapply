@@ -168,6 +168,10 @@ def apply(page, context, job, profile, auto_submit, log, background=False):
     if not visible(btn):
         if has_text_control(page, r"applied|you applied"):
             return "applied", [], page
+        if re.search(r"no longer (advertised|available)|job (ad )?(has )?expired|this job (is )?closed",
+                     page.locator("body").inner_text()[:5000], re.I):
+            log("SEEK: this job ad has expired — taking it off your list.")
+            return "skipped", ["The job ad has expired on SEEK"], page
         log("SEEK: no apply button found.")
         return "error", ["No apply button on the job page"], page
     label = (btn.inner_text() or "").lower()
@@ -185,6 +189,7 @@ def apply(page, context, job, profile, auto_submit, log, background=False):
         return "error", ["Not signed in to SEEK"], page
 
     unanswered = []
+    retried = set()
     for step in range(10):
         page.wait_for_timeout(1500)
         if profile.get("_tailored"):
@@ -227,12 +232,35 @@ def apply(page, context, job, profile, auto_submit, log, background=False):
             errs = page_errors(page)
             # SEEK insists on answers even where questions aren't marked required: list every empty one,
             # so you get a box for each on the Jobs tab.
-            empty = fill_fields(page, profile, job, log=lambda *a: None, strict=True)
-            if unanswered or empty:
-                return "needs_input", list(dict.fromkeys(unanswered + empty)), page
+            empty = fill_fields(page, profile, job, log=log, strict=True)
+            if not empty and page.url not in retried:
+                # the catch-up pass answered what was missing (e.g. a question not marked as required): try again
+                retried.add(page.url)
+                if click_text(page, r"^continue$", roles=("button",)):
+                    page.wait_for_timeout(2500)
+                    continue
+            asks = list(dict.fromkeys(unanswered + empty + required_from_errors(errs)))
+            if asks:
+                return "needs_input", asks, page
             return "needs_input", [("SEEK says: " + "; ".join(errs)) if errs else
                                    "SEEK stayed on the same page after Continue — click “Finish it myself” to see what's missing"], page
     return "needs_input", unanswered or ["Too many pages without reaching Submit — click “Finish it myself” to finish it"], page
+
+
+def required_from_errors(errs):
+    """Pull the questions out of messages like "Do you have X? - Required field" or "X is a required field",
+    so you get a box for each one on the Jobs tab even when the bot couldn't find the question on the page."""
+    out = []
+    for e in errs:
+        parts = re.split(r"\s*(?:-|–|—)?\s*(?:(?:is a |is )?required field|please make a selection|"
+                         r"please (?:select|choose) an? (?:option|answer)|this field is required|(?:an )?answer is required)\.?",
+                         e, flags=re.I)
+        for part in parts[:-1]:  # each piece before a "required field" ends with its question
+            q = re.split(r":\s+|\bSelect\s+(?=\S)", part)[-1]        # after "...following issues:" / "Please Select Select"
+            q = re.sub(r"^[\s*;,.]+|[\s*;,]+$", "", q)
+            if 3 < len(q) < 160 and not re.match(r"^(you must|before you|please)", q, re.I):
+                out.append(q)
+    return list(dict.fromkeys(out))
 
 
 def page_errors(page):

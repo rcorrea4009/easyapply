@@ -1,14 +1,15 @@
 """One background thread owns the browser. The website sends it tasks through a queue."""
 import os
 import queue
+import re
 import threading
 import time
 import traceback
 from datetime import date, datetime
 from pathlib import Path
 
-from . import formfill, store, seek, linkedin, tailor
-from .common import applied_date, submit_external
+from . import answerer, formfill, store, seek, linkedin, tailor
+from .common import applied_date, google_signed_in, submit_external, wait_for_human
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
 
@@ -97,8 +98,12 @@ class Worker:
         page = self._context().new_page()
         try:
             desc = mod.get_description(page, job)
+            if applied_date(page) or re.search(r"no longer (advertised|available)|job (ad )?(has )?expired",
+                                               page.locator("body").inner_text()[:5000], re.I):
+                return None  # applied before / ad expired — don't spend a Claude call writing documents for it
         finally:
             page.close()
+        (tailor.job_dir(job["id"]) / "description.txt").write_text(desc, encoding="utf-8")  # for answering questions
         data = tailor.write_documents(job, desc, profile, log=self.log)
         cv, cl = tailor.render(self._pdf_browser(), job, data, profile)
         store.update_job(job["id"], docs_ready=True, match_notes=data.get("match_notes", ""))
@@ -126,7 +131,27 @@ class Worker:
         self.review_pages.clear()
         self._visible = visible
 
+    def _google_login(self):
+        """Open a visible window for you to sign in to Google once, so sites with "Sign in with Google" just work.
+        You type your Google password yourself; the bot never sees it."""
+        self.busy = "Waiting for you to sign in to Google"
+        if google_signed_in(self._context()):
+            self.log("Google: the bot's browser is already signed in to Google ✓")
+            return
+        self.log("Google: opening a Chrome window — sign in to your Google account there.")
+        self._restart_browser(visible=True)
+        page = self._page()
+        page.goto("https://accounts.google.com/", wait_until="domcontentloaded")
+        ok = wait_for_human(page, lambda: google_signed_in(page.context), self.log,
+                            "Sign in to Google in the window that just opened", timeout=600)
+        self._restart_browser(visible=False)   # back to the background
+        self.log("Google: signed in ✓ — sites offering “Sign in with Google” will use it." if ok else
+                 "Google: not signed in, so the bot keeps using email sign-ups.")
+
     def _ensure_login(self, portal):
+        if portal == "google":
+            self._google_login()
+            return True
         if self.logged_in.get(portal):
             return True
         mod = seek if portal == "seek" else linkedin
@@ -251,6 +276,7 @@ class Worker:
         mod = seek if job["portal"] == "seek" else linkedin
         background = bool(s.get("background", True)) and not self._visible
         formfill.SEEN_OPTIONS.clear()
+        answerer.start(job, store.get_profile())  # your real CV, not the tailored one
         try:
             status, unanswered, final_page = mod.apply(page, ctx, job, profile, bool(s["auto_submit"]) or submit_now,
                                                        self.log, background=background)

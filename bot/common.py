@@ -20,7 +20,11 @@ def click_text(scope, pattern, roles=("button", "link")):
             item = loc.nth(i)
             try:
                 if item.is_visible() and item.is_enabled():
-                    item.click()
+                    try:
+                        item.click(timeout=8000)
+                    except Exception:
+                        # something is lying over it (e.g. TikTok's chat-assistant layer): click the element itself
+                        item.evaluate("e => e.click()")
                     return True
             except Exception:
                 pass
@@ -114,8 +118,13 @@ _FORM_SEL = ("input[type=file], input[autocomplete=given-name], input[name*=firs
 # Words/links that mention "apply" but aren't the company's own Apply button.
 _APPLY_SKIP = (r"with (seek|linkedin|indeed)|how to apply|applied|apply filter|job alert|by e-?mail|via e-?mail|"
                r"save (this )?job|share|refer a friend|(all|other|more|similar) (jobs|roles|openings|positions)|"
-               r"^(back|home|careers|jobs|search)$")
-_SKIP_HOSTS = r"//([^/]*\.)?(seek|linkedin|indeed|facebook|twitter|x)\.(com|co)(\.[a-z]{2})?(:\d+)?/"
+               r"^(back|home|careers|jobs|search)$|search (and|&) apply|search (for )?(jobs|roles)|"
+               r"what (information|do i need)|how (do i|to) apply|information (do )?i need|faq|help|"
+               r"course|study|enrol|student|powered by|preview|sample|example|"
+               r"^(sap )?(successfactors|workday|greenhouse|lever|pageup|taleo|icims|smartrecruiters|jobvite|dayforce)$")
+_SKIP_HOSTS = (r"//([^/]*\.)?(seek|linkedin|indeed|facebook|twitter|x)\.(com|co)(\.[a-z]{2})?(:\d+)?/|"
+               # the software vendors' own websites ("Powered by SAP SuccessFactors" logos), not company job sites
+               r"//([^/]*\.)?sap\.com(/|$)|//(www\.)?(successfactors|workday|greenhouse|dayforce)\.com(/|$)")
 # Applicant-tracking systems companies send you to for the actual form.
 _ATS = (r"lever\.co|greenhouse\.io|myworkdayjobs|workday|smartrecruiters|bamboohr\.com|workable\.com|pageuppeople|"
         r"jobadder|ashbyhq|teamtailor|recruitee|jobvite|icims|successfactors|taleo|livehire|applynow\.net\.au|"
@@ -344,41 +353,68 @@ def _signin_chooser(page):
     return has_text_control(page, _EMAIL_OPTION) or has_text_control(page, _GOOGLE_OPTION)
 
 
+def google_signed_in(context):
+    """True when the bot's browser is signed in to a Google account (you did it once with "Sign in to Google")."""
+    try:
+        return any(c["name"] in ("SID", "__Secure-1PSID") for c in context.cookies("https://accounts.google.com"))
+    except Exception:
+        return False
+
+
 def handle_signin_chooser(page, log):
-    """Pick a sign-in option: "Sign in with email" (uses your company-site login) first, then Google.
+    """Pick a sign-in option: "Sign in with Google" when the bot's browser is signed in to your Google account
+    (no new passwords or confirmation emails), otherwise "Sign in with email" with your company-site login.
     Returns (ok, message, page)."""
+    if has_text_control(page, _GOOGLE_OPTION) and google_signed_in(page.context):
+        ok, msg, page = _google_signin(page, log)
+        if ok:
+            return ok, msg, page
+        log("  Google sign-in didn't finish — using email instead")
     if click_text(page, _EMAIL_OPTION):
         log("  sign-in page: chose “Sign in with email”")
         page.wait_for_timeout(3000)
         return True, "", page
-    email, _ = _site_login()
     if has_text_control(page, _GOOGLE_OPTION):
-        log("  sign-in page: no email option — trying “Sign in with Google”")
-        try:
-            with page.context.expect_page(timeout=8000) as pinfo:
-                click_text(page, _GOOGLE_OPTION)
-            g = pinfo.value
-        except Exception:
-            g = page  # Google opened in the same tab
-        try:
-            g.wait_for_load_state("domcontentloaded", timeout=20000)
-            g.wait_for_timeout(2500)
-            # Only pick your account if Google already knows it; never type your Google password.
-            acct = g.get_by_text(re.compile(re.escape(email), re.I)) if email else None
-            if acct is not None and acct.count() and not g.locator("input[type=password]:visible").count():
-                acct.first.click()
-                g.wait_for_timeout(5000)
-                if g is not page and not g.is_closed():
-                    click_text(g, r"^(continue|allow|confirm)$", roles=("button",))
-                    g.wait_for_timeout(3000)
-                log(f"  signed in with Google ({email})")
-                page.wait_for_timeout(2000)
-                return True, "", page
-        except Exception:
-            pass
-        return False, ("This site wants a Google sign-in that I can't finish safely — sign in with Google yourself "
-                       "in the bot's browser once, then click Try again."), page
+        return _google_signin(page, log)
     return False, "This site's sign-in page has no email option — use “Finish it myself”.", page
+
+
+def _google_signin(page, log):
+    """Use "Sign in with Google" with the Google account the bot's browser is already signed in to.
+    Never types your Google password. Returns (ok, message, page)."""
+    email, _ = _site_login()
+    log("  sign-in page: chose “Sign in with Google”")
+    try:
+        with page.context.expect_page(timeout=8000) as pinfo:
+            click_text(page, _GOOGLE_OPTION)
+        g = pinfo.value  # Google opened a pop-up
+    except Exception:
+        g = page  # Google opened in the same tab
+    try:
+        g.wait_for_load_state("domcontentloaded", timeout=20000)
+        g.wait_for_timeout(2500)
+        # pick your account in Google's list — only when Google already knows it (no password box)
+        acct = g.get_by_text(re.compile(re.escape(email), re.I)) if email else None
+        if acct is not None and acct.count() and not g.locator("input[type=password]:visible").count():
+            acct.first.click()
+            page.wait_for_timeout(5000)  # (wait on the site's page: Google's pop-up may close itself)
+        # the first time on a site, Google asks to share your name and email with it
+        if not g.is_closed() and "google." in g.url:
+            click_text(g, r"^(continue|allow|confirm)$", roles=("button",))
+            page.wait_for_timeout(4000)
+        if g.is_closed() or "google." not in g.url:
+            log(f"  signed in with Google ({email})")
+            page.wait_for_timeout(3000)
+            return True, "", page
+        if g is not page:
+            g.close()
+        else:
+            page.go_back(wait_until="domcontentloaded")  # back to the site's sign-in choices
+            page.wait_for_timeout(2500)
+    except Exception:
+        pass
+    return False, ("This site wants a Google sign-in — press “Sign in to Google” in Settings once "
+                   "(the bot never types your Google password), then click Try again."), page
 
 
 def submit_external(page, log):
@@ -424,7 +460,8 @@ def _fill_email(page, email):
     loc = page.locator("input[data-automation-id=email]:visible, input[type=email]:visible, "
                        "input[autocomplete=username]:visible, input[autocomplete=email]:visible, "
                        "input[name*=email i]:visible, input[id*=email i]:visible, "
-                       "input[name*=user i]:visible, input[id*=user i]:visible")
+                       "input[name*=user i]:visible, input[id*=user i]:visible, "
+                       "input[placeholder*=email i]:visible, input[placeholder*=e-mail i]:visible")
     if not loc.count():
         # e.g. Workday: a plain text box whose label says "Email Address"
         loc = page.get_by_label(re.compile(r"e-?mail|user ?name", re.I)).locator("visible=true")
@@ -485,25 +522,39 @@ def _click_any_text(page, pattern):
         try:
             t = (item.inner_text() or "").strip()
             if item.is_visible() and len(t) < 60:
-                item.click(timeout=5000)
+                try:
+                    item.click(timeout=5000)
+                except Exception:
+                    item.evaluate("e => e.click()")  # covered by an overlay
                 return True
         except Exception:
             pass
     return False
 
 
-def handle_account(page, profile, job, log):
+def handle_account(page, profile, job, log, sign_in_only=False):
     """Sign in to, or create, an account on a company careers site.
+    sign_in_only: we just created the account, so only sign in with it.
     Returns ("ok" | "verify" | "fail", message)."""
     from urllib.parse import urlparse
     from .formfill import fill_fields
     email, pw = _site_login()
     host = urlparse(page.url).hostname or "company site"
+    m = re.search(r"[?&]company=([^&]+)", page.url)
+    if m and "successfactors" in host:
+        host += "/" + m.group(1)  # one SuccessFactors site serves many companies, each with its own accounts
     if not email or not pw:
         return "fail", "This company's site needs an account — add your SEEK email and password to .env first."
     if _has_captcha(page):
         return "fail", "This company's site has an “I'm not a robot” check — use “Finish it myself”."
 
+    shared = "successfactors" in host and "/" not in host  # can't tell which company's account this is
+    known = not shared and (company_accounts().get(host) or {}).get("status", "").startswith(("created", "signed in"))
+    if (sign_in_only or known) and page.locator("input[type=password]:visible").count() >= 2:
+        # the account exists already, but we're looking at the sign-up form (Toyota opens on it): sign in instead
+        _click_submit(page, ["signInLink"], r"^(sign ?in|log ?in)$")
+        page.wait_for_timeout(3000)
+        sign_in_only = True
     if page.locator("input[type=password]:visible").count() < 2:
         # 1) try signing in — you may already have an account from an earlier application
         log(f"  company site wants an account — trying to sign in to {host}")
@@ -518,17 +569,40 @@ def handle_account(page, profile, job, log):
                 _remember_account(host, "signed in", job)
                 log("  signed in ✓")
                 return "ok", ""
-        # 2) no account yet — find the "create account" link
+        if sign_in_only:
+            err = " ".join(page.locator("[role=alert]:visible, [data-automation-id*=error i]:visible").all_inner_texts())[:160]
+            return "verify", (f"The account on {host} was created but signing in didn't work"
+                              + (f" (the site says: {err.strip()})" if err.strip() else "")
+                              + f" — it usually needs you to confirm the email they sent to {email}. "
+                                "Confirm it, then click Try again.")
+        # 2) no account yet — unless we made one here before (then it's waiting for you to confirm the email)
+        if known:
+            return "verify", (f"There's already an account on {host} (made by the bot), but signing in didn't work — "
+                              f"open the email they sent to {email}, confirm it, then click Try again. "
+                              "If there's no email, use “Forgot your password?” on their site.")
         log(f"  no account there yet — creating one with {email}")
         create_rx = (r"create (an |your )?account|register|sign ?up|new (user|candidate)|"
                      r"don.?t have an account|join now|get started")
+        dismiss_cookie_banner(page, log=lambda *a: None)  # banners can sit on top of the link
+        link = page.get_by_role("link", name=re.compile(create_rx, re.I)).locator("visible=true")
+        href = link.first.get_attribute("href") if link.count() else None
         if not _click_submit(page, ["createAccountLink"], create_rx) and \
                 not click_text(page, create_rx, roles=("link", "button")) and not _click_any_text(page, create_rx):
             return "fail", "This company's site needs an account and I couldn't find how to create one — use “Finish it myself”."
-        page.wait_for_timeout(3000)
+        # wait for the sign-up form (two password boxes) — some sites (SuccessFactors) take several seconds
+        for i in range(15):
+            page.wait_for_timeout(1000)
+            if page.locator("input[type=password]:visible").count() >= 2:
+                break
+            if i == 5 and href and not href.startswith(("#", "javascript")):
+                from urllib.parse import urljoin
+                page.goto(urljoin(page.url, href), wait_until="domcontentloaded")  # the click didn't take: open the link
+        page.wait_for_timeout(1000)
         if _has_captcha(page):
             return "fail", "Creating an account here needs an “I'm not a robot” check — use “Finish it myself”."
 
+    if sign_in_only:
+        return "fail", f"Couldn't get to the sign-in page on {host} — use “Finish it myself”."
     # 3) fill the registration form
     _fill_email(page, email)
     _fill_passwords(page, pw)
@@ -542,6 +616,16 @@ def handle_account(page, profile, job, log):
         except Exception:
             box.first.evaluate("e => ((e.labels && e.labels[0]) || e).click()")
         log("  ticked the privacy-policy box needed to create the account")
+    # chat / promo pop-ups that sit on top of the form (TikTok's assistant: "Try Now / Maybe Later")
+    click_text(page, r"^(maybe later|not now|no,? thanks|dismiss)$", roles=("button",))
+    # SuccessFactors: "Read and accept the data privacy statement" opens a pop-up with an Accept button
+    if click_text(page, r"accept the (data )?privacy|privacy statement", roles=("link", "button")):
+        page.wait_for_timeout(2500)
+        if click_text(page, r"^(accept|i accept|agree|i agree)$", roles=("button",)):
+            log("  accepted the privacy statement needed to create the account")
+            page.wait_for_timeout(1500)
+    err_sel = "[role=alert]:visible, .error:visible, [class*=error]:visible"
+    hints = set(page.locator(err_sel).all_inner_texts())  # help text that's always shown isn't an error
     if not _click_submit(page, ["createAccountSubmitButton"],
                          r"^(create( my| an)? account|register|sign ?up|create|submit|continue|next|join)$"):
         return "fail", "Couldn't find the button to create the account — use “Finish it myself”."
@@ -553,13 +637,82 @@ def handle_account(page, profile, job, log):
         return "verify", (f"Account created on {host} — open the email they sent to {email}, "
                           "confirm it, then click Try again.")
     if _account_wall(page) or page.locator("input[type=password]:visible").count():
-        err = page.locator("[role=alert]:visible, .error:visible, [class*=error]:visible").all_inner_texts()
-        msg = (" ".join(err)[:160] or "the site didn't accept it").strip()
+        err = [t for t in page.locator(err_sel).all_inner_texts() if t.strip() and t not in hints]
+        if not err:
+            # no complaint, but no way forward either: usually it's waiting for a code it emailed you.
+            # Remember the account so the next job at this company doesn't sign up (and email you) again.
+            _remember_account(host, "created — verify email", job)
+            return "verify", (f"{host} took the sign-up but didn't move on — it has probably emailed a code or link "
+                              f"to {email}. Open that email, finish it with “Finish it myself”, then click Try again.")
+        msg = " ".join(err)[:160].strip()
         _remember_account(host, "couldn't create", job)
         return "fail", f"Couldn't create an account on {host} ({msg}) — use “Finish it myself”."
     _remember_account(host, "created", job)
     log(f"  account created on {host} ✓")
     return "ok", ""
+
+
+_BUTTONS_JS = r"""() => {
+  const out = [];
+  for (const e of document.querySelectorAll('button, input[type=submit], input[type=button], a, [role=button]')) {
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    if (!r.width || !r.height || s.visibility === 'hidden' || e.disabled) continue;
+    const t = (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 60) continue;
+    if (e.tagName === 'A' && !/button|btn/i.test(e.className + ' ' + (e.getAttribute('role') || '')) &&
+        (e.getAttribute('href') || '').match(/^https?:/) && !/apply|regist|continue|next|submit|start/i.test(t)) continue;
+    e.setAttribute('data-jb-btn', out.length);
+    out.push(t);
+    if (out.length >= 60) break;
+  }
+  return out;
+}"""
+
+
+def _ask_claude_next(page, job, auto_submit, title_seen, log):
+    """No obvious Next/Submit button: ask Claude which button moves the application on, and press it.
+    Returns "clicked", "applied", "ready_for_review", or a message for you (None = nothing to say)."""
+    from . import answerer
+    if not answerer.available():
+        return None
+    buttons, text = [], ""
+    for attempt in range(3):  # the page may still be loading / redirecting (e.g. SuccessFactors)
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=10000)
+            buttons = page.evaluate(_BUTTONS_JS)
+            text = page.locator("body").inner_text()[:6000]
+            if buttons:
+                break
+        except Exception:
+            pass
+        page.wait_for_timeout(3000)
+    if not buttons:
+        return "This company's page had no buttons the bot could read — use “Finish it myself”."
+    i, final, reason = answerer.next_step(text, buttons, log)
+    if i is None:
+        return (f"Claude looked at this page and couldn't see how to go on: {reason[:200]} — use “Finish it myself”."
+                if reason else None)
+    if final and not auto_submit:
+        log("  company site: everything filled — ready for you to check and submit.")
+        return "ready_for_review"
+    if final and not title_seen:
+        log(f"  company site: couldn't see “{job.get('title')}” on the form, so it might be a different job — "
+            "not sending it; check it and submit yourself.")
+        return "ready_for_review"
+    try:
+        page.locator(f"[data-jb-btn='{i}']").first.click(timeout=6000)
+    except Exception:
+        try:
+            page.locator(f"[data-jb-btn='{i}']").first.click(force=True, timeout=4000)
+        except Exception:
+            return None
+    if final:
+        page.wait_for_timeout(5000)
+        ok = bool(_DONE.search(page.locator("body").inner_text()[:20000]))
+        log("  company site: application submitted ✓" if ok else
+            "  company site: pressed Submit (couldn't see a confirmation message — check your email)")
+        return "applied"
+    return "clicked"
 
 
 def shows_job_title(page, job):
@@ -583,28 +736,40 @@ def apply_external(page, profile, job, auto_submit, log):
     log(f"  company site: {page.url[:90]}")
     # Many career pages show the job first with their own "Apply" button.
     page = click_apply_button(page, log)
+    # the form may already be embedded in the page from an application system (e.g. Greenhouse on DroneShield's
+    # site); the page's own boxes are then only newsletter/search ones, so open the embedded form directly
+    inner = _form_in_frame(page)
+    if inner and re.search(_ATS, inner) and not page.locator(
+            "input[autocomplete=given-name]:visible, input[name*=first i]:visible, input[id*=first i]:visible").count():
+        log(f"  the form is embedded from {inner[:70]} — opening it")
+        page.goto(inner, wait_until="domcontentloaded")
+        page.wait_for_timeout(3000)
     profile = dict(profile, _portal=profile.get("_portal"))
     unanswered = []
-    tried_account = tried_chooser = False
+    tried_account = tried_chooser = 0  # attempts; one more of each is allowed after creating an account
+    created = False
     title_seen = False
     last_filled, last_url = None, None
+    claude_tries = {}  # page address -> times Claude picked a button there
     for step in range(10):
         title_seen = title_seen or shows_job_title(page, job)
         if _signin_chooser(page):
-            if tried_chooser:
+            if tried_chooser >= (2 if created else 1):
                 return "needs_input", ["Stuck on the site's sign-in page — use “Finish it myself”."], page
-            tried_chooser = True
+            tried_chooser += 1
             ok, msg, page = handle_signin_chooser(page, log)
             if not ok:
                 return "needs_input", [msg], page
             continue
         if _account_wall(page):
-            if tried_account:
+            if tried_account >= (2 if created else 1):
                 return "needs_input", ["Still asked to sign in after creating the account — use “Finish it myself”."], page
-            tried_account = True
-            result, msg = handle_account(page, profile, job, log)
+            tried_account += 1
+            # first time: sign in or create; after creating: sign in with the new account
+            result, msg = handle_account(page, profile, job, log, sign_in_only=created)
             if result != "ok":
                 return "needs_input", [msg], page
+            created = created or tried_account == 1
             page.wait_for_timeout(2000)
             if not _looks_like_form(page) and click_text(page, r"^continue( (your|my) application)?$"):
                 page.wait_for_timeout(3000)
@@ -619,6 +784,13 @@ def apply_external(page, profile, job, auto_submit, log):
             log(msg)
 
         unanswered = fill_fields(page, profile, job, log=log_fill)
+        # A sign-up built into the application form (e.g. FDM's "Create a new profile"): its password boxes need
+        # your company-site password, or the site never lets you past this page
+        empty_pw = page.locator("input[type=password]:visible")
+        if any(not (empty_pw.nth(i).input_value() or "") for i in range(min(empty_pw.count(), 4))):
+            n = _fill_passwords(page, _site_login()[1])
+            if n:
+                log(f"  filled {n} password box{'es' if n > 1 else ''} with your company-site password")
         # Same page, same boxes filled again: the site isn't accepting those answers (usually drop-downs).
         # Ask you for them instead of going round in circles.
         if filled and filled == last_filled and page.url == last_url:
@@ -642,14 +814,31 @@ def apply_external(page, profile, job, auto_submit, log):
         if not click_text(page, NEXT_RX, roles=("button", "link")):
             if unanswered:
                 return "needs_input", unanswered, page
-            return "needs_input", ["Couldn't work out how to continue on this company's site — "
-                                   "use “Finish it myself”."], page
+            # Every site names its "next" button differently: let Claude read the page and pick it
+            claude_tries[page.url] = claude_tries.get(page.url, 0) + 1
+            if claude_tries[page.url] > 2:
+                # Claude's button didn't get past this page twice: the site isn't accepting something on it
+                from .seek import page_errors, required_from_errors
+                errs = page_errors(page)
+                # every question still empty on the page — or named in the site's error — becomes a box for you
+                empty = fill_fields(page, profile, job, log=lambda *a: None, strict=True)
+                return "needs_input", list(dict.fromkeys(unanswered + empty + required_from_errors(errs))) + [
+                    f"The site says: {'; '.join(errs)}" if errs else
+                    "The site won't go past this page — use “Finish it myself” to see why."], page
+            res = _ask_claude_next(page, job, auto_submit, title_seen, log)
+            if res in ("applied", "ready_for_review"):
+                return res, [], page
+            if res != "clicked":
+                return "needs_input", [res or "Couldn't work out how to continue on this company's site — "
+                                              "use “Finish it myself”."], page
+            # (Claude pressed a button: check below that the page really moved on, so it can't loop)
         page.wait_for_timeout(3500)
         if page.url == before and page.locator("body").inner_text()[:3000] == snap:
             # The site didn't move on: ask about the boxes on this page rather than just giving up.
-            from .seek import page_errors
+            from .seek import page_errors, required_from_errors
             errs = page_errors(page)
-            asks = list(dict.fromkeys(unanswered + filled))
+            empty = fill_fields(page, profile, job, log=lambda *a: None, strict=True)
+            asks = list(dict.fromkeys(unanswered + empty + filled + required_from_errors(errs)))
             if asks:
                 return "needs_input", asks + ([f"The site says: {'; '.join(errs)}"] if errs else []), page
             return "needs_input", [f"The site says: {'; '.join(errs)}" if errs else
