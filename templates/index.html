@@ -38,7 +38,7 @@
   .st.applied{background:#e7f6ec;color:var(--ok)} .st.ready_for_review{background:#fff4e5;color:var(--warn)}
   .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.external{background:#f2f4f7;color:#475467} .st.skipped{background:#f2f4f7;color:#98a2b3}
   .portal { font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; }
-  .portal.seek{background:#fde8f1;color:#c4126d} .portal.linkedin{background:#e6f0fa;color:#0a66c2}
+  .portal.seek{background:#fde8f1;color:#c4126d} .portal.linkedin{background:#e6f0fa;color:#0a66c2} .portal.direct{background:#e9f6ec;color:#1d7a35}
   .q { font-size:12px; color:var(--warn); margin-top:4px; }
   #attention { margin-top:10px; padding:10px 14px; border-radius:8px; background:#fff4e5; border:1px solid #f5c98a;
                color:#7a3e00; font-weight:600; cursor:pointer; }
@@ -83,10 +83,15 @@
         <option value="error">Error</option>
       </select>
       <select id="pfilter" onchange="renderJobs()" style="width:auto">
-        <option value="">Seek + LinkedIn</option><option value="seek">Seek</option><option value="linkedin">LinkedIn</option>
+        <option value="">All sites</option><option value="seek">Seek</option><option value="linkedin">LinkedIn</option><option value="direct">Links I added</option>
       </select>
       <input id="q" placeholder="Filter by title / company…" oninput="renderJobs()" style="width:220px">
       <button class="btn small" onclick="clearJobs()" title="Remove jobs you haven't applied to">Clear list</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input id="joburl" placeholder="Paste a job link (company careers page, Workday, etc.) and the bot applies to it…"
+             style="flex:1;min-width:280px" onkeydown="if(event.key==='Enter')addLink()">
+      <button class="btn primary" onclick="addLink()">Apply to this link</button>
     </div>
     <p class="muted" id="hint"></p>
     <div id="attention" onclick="showAttention()" style="display:none"></div>
@@ -306,6 +311,16 @@ function notifyNew(attn) {
 }
 if ('Notification' in window && Notification.permission === 'default')
   document.addEventListener('click', () => Notification.requestPermission(), {once: true});
+const PNAME = j => ({seek: 'SEEK', linkedin: 'LinkedIn', direct: 'Link'})[j.portal] || j.portal;
+async function addLink() {
+  const url = $('#joburl').value.trim();
+  if (!url) return;
+  const r = await fetch('/api/jobs/add', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url})});
+  const d = await r.json();
+  if (!r.ok) { alert(d.error || 'Could not add that link'); return; }
+  $('#joburl').value = '';
+  await loadJobs();
+}
 let TYPED = {};  // answers typed into the question boxes, kept when the list redraws
 function renderJobs() {
   document.querySelectorAll('.qa-in').forEach(i => { TYPED[i.dataset.q] = i.value; });
@@ -317,17 +332,17 @@ function renderJobs() {
   const applied = JOBS.filter(j => j.status === 'applied' && match(j));
   $('#applied-n').textContent = applied.length ? `(${applied.length})` : '';
   $('#appliedrows').innerHTML = applied.map(j => `<tr>
-      <td><span class="portal ${j.portal}">${j.portal === 'seek' ? 'SEEK' : 'LinkedIn'}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a><br><span class="muted">${esc(j.company)}</span></td>
+      <td><span class="portal ${j.portal}">${PNAME(j)}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a><br><span class="muted">${esc(j.company)}</span></td>
       <td>${esc(j.location)}</td>
       <td><span class="st applied">${esc(j.applied_on === new Date().toLocaleDateString('en-CA') ? 'Today' : j.applied_on || '')}</span></td>
       <td class="row">${j.docs_ready ? `<button class="btn small" onclick="openDocs('${esc(j.id)}')">View CV &amp; letter</button>` : ''}</td></tr>`).join('')
     || '<tr><td colspan="4" class="muted" style="padding:14px">Nothing applied yet today.</td></tr>';
   const checked = new Set([...document.querySelectorAll('.pick:checked')].map(c => c.value));
   $('#jobrows').innerHTML = rows.map(j => {
-    const tag = j.portal === 'seek' ? 'SEEK' : 'LinkedIn';
+    const tag = PNAME(j);
     const easy = j.easy_apply ? ' · <span class="muted">Easy Apply</span>' : '';
     const qlist = (j.unanswered || []);
-    const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|the site says|went through|stuck on|still asked|account created|the company|applies on|this site|this company|creating an account|\w+error)/i.test(q);
+    const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|the site says|went through|stuck on|still asked|account created|the company|the job is closed|applies on|this site|this company|creating an account|\w+error)/i.test(q);
     const asks = qlist.filter(isQuestion), notes = qlist.filter(q => !isQuestion(q));
     let qs = notes.length ? `<div class="q">⚠ ${notes.map(esc).join('<br>⚠ ')}</div>` : '';
     if (asks.length && ['needs_input','error'].includes(j.status)) {
@@ -342,12 +357,12 @@ function renderJobs() {
         `<div class="row" style="margin-top:6px">
            <button class="btn primary small" onclick="saveAnswers('${esc(j.id)}')">Save &amp; try again</button>
            <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
-           <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open on ${j.portal === 'seek' ? 'SEEK' : 'LinkedIn'}</a>
+           <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open ${j.portal === 'direct' ? 'the site' : 'on ' + PNAME(j)}</a>
          </div><div class="muted">Your answers are saved for future applications too (My details → Extra questions).</div></div>`;
     } else if (['needs_input','error'].includes(j.status)) {
       qs += `<div class="row" style="margin-top:6px">
            <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
-           <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open on ${j.portal === 'seek' ? 'SEEK' : 'LinkedIn'}</a></div>`;
+           <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open ${j.portal === 'direct' ? 'the site' : 'on ' + PNAME(j)}</a></div>`;
     }
     const done = j.status === 'applied';
     return `<tr class="${NEEDS(j) ? 'attn' : ''}">

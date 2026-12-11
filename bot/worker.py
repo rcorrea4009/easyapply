@@ -8,7 +8,9 @@ import traceback
 from datetime import date, datetime
 from pathlib import Path
 
-from . import answerer, formfill, store, seek, linkedin, tailor
+from . import answerer, direct, formfill, store, seek, linkedin, tailor
+
+MODULES = {"seek": seek, "linkedin": linkedin, "direct": direct}
 from .common import applied_date, google_signed_in, submit_external, wait_for_human
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
@@ -92,7 +94,7 @@ class Worker:
                 cv, cl = tailor.render(self._pdf_browser(), job, d, profile)
                 return cv, cl, d["cover_letter"]
         self.busy = f"Writing CV & letter: {job['title']}"
-        mod = seek if job["portal"] == "seek" else linkedin
+        mod = MODULES.get(job["portal"], direct)
         if not self._ensure_login(job["portal"]):
             return None
         page = self._context().new_page()
@@ -152,9 +154,11 @@ class Worker:
         if portal == "google":
             self._google_login()
             return True
+        if portal not in ("seek", "linkedin"):
+            return True  # a link you pasted: no job-board sign-in needed
         if self.logged_in.get(portal):
             return True
-        mod = seek if portal == "seek" else linkedin
+        mod = MODULES[portal]
         hidden = bool(store.get_settings().get("background", True)) and not self._visible
         ok = mod.login(self._page(), self.log, interactive=not hidden)
         if not ok and hidden:
@@ -273,7 +277,7 @@ class Worker:
                                cover_letter=letter, _tailored=True)
         ctx = self._context()
         page = ctx.new_page()  # own tab, so half-done applications stay open for you
-        mod = seek if job["portal"] == "seek" else linkedin
+        mod = MODULES.get(job["portal"], direct)
         background = bool(s.get("background", True)) and not self._visible
         formfill.SEEN_OPTIONS.clear()
         answerer.start(job, store.get_profile())  # your real CV, not the tailored one
@@ -331,7 +335,7 @@ class Worker:
         job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
         if not job:
             return
-        mod = seek if job["portal"] == "seek" else linkedin
+        mod = MODULES.get(job["portal"], direct)
         page = self.review_pages.pop(job_id, None)
         ok = False
         if page is not None:
@@ -377,7 +381,7 @@ class Worker:
             cv, cl = tailor.render(self._pdf_browser(), job, d, profile)
             profile = dict(profile, resume_path=str(cv), cover_letter_path=str(cl),
                            cover_letter=d["cover_letter"], _tailored=True)
-        mod = seek if job["portal"] == "seek" else linkedin
+        mod = MODULES.get(job["portal"], direct)
         self.log(f"→ Opening {job['title']} in a Chrome window — answer what's left and press Submit there.")
         try:
             status, unanswered, _ = mod.apply(page, vctx, job, profile, False, self.log, background=False)

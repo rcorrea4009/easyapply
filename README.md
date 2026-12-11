@@ -36,3 +36,6 @@ This needs `ANTHROPIC_API_KEY` in `.env` (from console.anthropic.com). Each job 
 - `.env` and `data/` are on your computer only. They are git-ignored.
 - LinkedIn's rules forbid automated tools, and too many bot applications can get your account restricted. Keep the daily limit modest (default 25).
 - Job sites change their pages often. If a step stops working, the bot leaves that tab open so you can finish it by hand.
+
+## Apply to any job link
+Paste a link to any job ad or application page (a company careers site, Workday, Greenhouse, Lever, PageUp, …) into the box on the Jobs tab and press **Apply to this link**. No SEEK/LinkedIn sign-in is needed: the bot opens the page, clicks Apply (on Workday: *Apply Manually*), signs in or creates an account with your SEEK email/password (or COMPANY_SITES_* in .env), fills the form, uploads your CV and stops for you to review and submit.

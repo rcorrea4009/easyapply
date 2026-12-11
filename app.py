@@ -1,5 +1,6 @@
 """Job Auto-Apply — local website.  Run:  python app.py   then open http://localhost:5055"""
 import os
+import re
 import shutil
 import webbrowser
 from datetime import date
@@ -11,7 +12,11 @@ from flask import Flask, abort, jsonify, render_template, request, send_from_dir
 HERE = Path(__file__).resolve().parent
 ENV = HERE / ".env"
 if not ENV.exists():
-    shutil.copy(HERE / ".env.example", ENV)
+    if (HERE / ".env.example").exists():
+        shutil.copy(HERE / ".env.example", ENV)
+    else:
+        ENV.write_text("SEEK_EMAIL=\nSEEK_PASSWORD=\nSEEK_DOMAIN=au.seek.com\nLINKEDIN_EMAIL=\nLINKEDIN_PASSWORD=\n"
+                       "COMPANY_SITES_EMAIL=\nCOMPANY_SITES_PASSWORD=\nANTHROPIC_API_KEY=\n", encoding="utf-8")
 load_dotenv(ENV, override=True)
 
 from bot import store, tailor  # noqa: E402
@@ -85,6 +90,26 @@ def apply():
         store.update_job(i, status="queued")
         w.submit("apply", job_id=i)
     return jsonify(queued=len(ids))
+
+
+@app.post("/api/jobs/add")
+def add_job():
+    """A job link you pasted (any company careers page, Workday, Greenhouse, …). Applies straight away."""
+    from bot import direct
+    body = request.json or {}
+    url = (body.get("url") or "").strip()
+    if " " in url or not re.match(r"(https?://)?[\w-]+(\.[\w-]+)+(:\d+)?(/|\?|$)", url, re.I):
+        return jsonify(error="That doesn't look like a web link."), 400
+    job = direct.job_from_url(url)
+    if any(j["id"] == job["id"] for j in store.get_jobs()):
+        store.update_job(job["id"], status="queued")
+    else:
+        job["status"] = "queued"
+        store.upsert_jobs([job])
+        if not any(j["id"] == job["id"] for j in store.get_jobs()):
+            return jsonify(error="You've already applied to (or skipped) this job."), 400
+    get_worker().submit("apply", job_id=job["id"])
+    return jsonify(job)
 
 
 @app.post("/api/submit/<job_id>")
