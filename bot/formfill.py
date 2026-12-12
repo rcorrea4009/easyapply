@@ -190,6 +190,12 @@ RULES = [
     (r"extension|\bext\b", None),  # leave phone extensions blank
     # a street address or visa details aren't in your details: leave them to Claude / you, never "Wellington" / "Yes"
     (r"street|house (no|number)|address line|unit number|visa (type|sub ?class|number|expiry|grant)", None),
+    # e.g. Workday's "Phone Device Type" drop-down: Mobile / Landline
+    (r"(phone|device) (device )?type|type of (phone|number)", lambda c: "Mobile"),
+    # "Have you previously worked for Accenture?": No, unless that company is in the CV text you saved
+    # (then it's left to Claude / you, as the details matter)
+    (r"(previously|ever|before) (worked|been employed|employed)|former (employee|worker)|worked (for|at|with) (us|\w+) before|previous worker",
+     lambda c: None if (not c.get("master_cv_text") or (c.get("company") or "zzz").lower() in c["master_cv_text"].lower()) else "No"),
     (r"phone|mobile|contact number|telephone", "phone"),
     (r"post\s*code|postal|zip", "postcode"),
     (r"where are you (located|based)|are you based (near|in)|where do you (currently )?live",
