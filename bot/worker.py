@@ -9,7 +9,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import answerer, formfill, store, seek, linkedin, tailor
-from .common import applied_date, google_signed_in, submit_external, wait_for_human
+from . import common
+from .common import GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in, submit_external, wait_for_human
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
 
@@ -27,6 +28,8 @@ class Worker:
         self.review_pages = {}     # job_id -> filled-in page waiting for your OK
         self._show_browser = None  # visible window for "Finish it myself"
         self.logged_in = {"seek": False, "linkedin": False}
+        self._windowed = False     # a site blocked the hidden browser, so use a minimized window from now on
+        self._google_asked = False # opened the Google sign-in window already (ask only once per run)
         threading.Thread(target=self._run, daemon=True).start()
 
     # ── logging ─────────────────────────────────────────────
@@ -52,7 +55,7 @@ class Worker:
         from playwright.sync_api import sync_playwright
         if self._pw is None:
             self._pw = sync_playwright().start()
-        headless = bool(store.get_settings().get("background", True)) and not self._visible
+        headless = bool(store.get_settings().get("background", True)) and not (self._visible or self._windowed)
         kw = dict(user_data_dir=str(PROFILE_DIR), headless=headless,
                   args=["--disable-blink-features=AutomationControlled"])
         if headless:
@@ -61,7 +64,8 @@ class Worker:
                                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         else:
             kw["viewport"] = None
-            kw["args"].append("--start-maximized")
+            # sites that block hidden browsers get a real window, kept minimized so it stays out of your way
+            kw["args"].append("--start-minimized" if self._windowed and not self._visible else "--start-maximized")
         if os.getenv("CHROME_PATH"):
             kw["executable_path"] = os.getenv("CHROME_PATH")
         try:
@@ -69,6 +73,7 @@ class Worker:
         except Exception:
             self._ctx = self._pw.chromium.launch_persistent_context(**kw)
         self._ctx.set_default_timeout(20000)
+        common.WINDOW = None if headless else ("visible" if self._visible or "--start-maximized" in kw["args"] else "minimized")
         self.log("Browser started " + ("in the background." if headless else "in a visible window.")
                  + " (Sign-ins are remembered in data/browser_profile.)")
         return self._ctx
@@ -147,6 +152,39 @@ class Worker:
         self._restart_browser(visible=False)   # back to the background
         self.log("Google: signed in ✓ — sites offering “Sign in with Google” will use it." if ok else
                  "Google: not signed in, so the bot keeps using email sign-ups.")
+
+    def _pass_check(self, url):
+        """SEEK sometimes shows "Just a moment… we need to check your connection" instead of the job.
+        It usually clears by itself; if not, a window opens so you can tick the box yourself."""
+        def load(pg):
+            try:
+                pg.goto(url, wait_until="domcontentloaded", timeout=60000)
+            except Exception:
+                pass
+        page = self._page()
+        load(page)
+        if not connection_check(page):
+            return True
+        self.log("  the site is checking the connection (“Just a moment…”) — waiting for it to clear…")
+        for _ in range(15):
+            page.wait_for_timeout(2000)
+            if not connection_check(page):
+                return True
+        was_hidden = not self._visible
+        if was_hidden:
+            self.log("  it didn't clear by itself — opening a Chrome window. Tick the box there if it asks.")
+            self._restart_browser(visible=True)
+            page = self._page()
+            load(page)
+        ok = wait_for_human(page, lambda: not connection_check(page), self.log,
+                            "The site wants to check you're a person", timeout=300)
+        if was_hidden:
+            if ok:
+                # SEEK only blocks the hidden browser, so keep a real (minimized) window for the rest of this run
+                self._windowed = True
+                self.log("  the site blocks the hidden browser — using a minimized Chrome window from now on.")
+            self._restart_browser(visible=False)
+        return ok
 
     def _ensure_login(self, portal):
         if portal == "google":
@@ -253,6 +291,10 @@ class Worker:
         if not self._ensure_login(job["portal"]):
             store.update_job(job_id, status="error", note="Not signed in")
             return
+        if not self._pass_check(job["url"]):
+            store.update_job(job_id, status="error", unanswered=[
+                "The site showed a “checking your connection” page that didn't clear — press Try again"])
+            return
         key = os.getenv("ANTHROPIC_API_KEY", "").strip()
         if s.get("tailor_docs") and key and key == self._bad_key:
             self.log("  (Claude key in .env was rejected earlier — using your standard CV and letter.)")
@@ -320,6 +362,24 @@ class Worker:
                     pg_.close()
                 except Exception:
                     pass
+        if GOOGLE_PASSWORD in unanswered and not self._google_asked:
+            # Google wants your password for this site: switch to a real window so it can show you, then retry
+            self._google_asked = True
+            self._windowed = True
+            self.log("  switching to a Chrome window so you can type your Google password when Google asks.")
+            self._restart_browser(visible=False)
+            store.update_job(job_id, status="queued")
+            self.submit("apply", job_id=job_id)
+            return
+        if GOOGLE_NEEDED in unanswered and not self._google_asked:
+            # The site offers "Sign in with Google" but the bot's browser isn't signed in to Google yet:
+            # open a window for you to sign in once, then try this job again.
+            self._google_asked = True
+            self._google_login()
+            if google_signed_in(self._context()):
+                store.update_job(job_id, status="queued")
+                self.submit("apply", job_id=job_id)
+                return
         store.update_job(job_id, **fields)
         if unanswered:
             self.log("  needs your answer: " + "; ".join(unanswered[:6]))
@@ -380,7 +440,11 @@ class Worker:
         mod = seek if job["portal"] == "seek" else linkedin
         self.log(f"→ Opening {job['title']} in a Chrome window — answer what's left and press Submit there.")
         try:
-            status, unanswered, _ = mod.apply(page, vctx, job, profile, False, self.log, background=False)
+            before, common.WINDOW = common.WINDOW, "visible"  # you're at the window, so Google can ask you directly
+            try:
+                status, unanswered, _ = mod.apply(page, vctx, job, profile, False, self.log, background=False)
+            finally:
+                common.WINDOW = before
             if unanswered:
                 self.log("  still needs: " + "; ".join(unanswered[:6]))
             self.log(f"  stopped at: {status}")

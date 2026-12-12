@@ -97,6 +97,19 @@ def applied_date(page):
     return None
 
 
+_CHECK_RX = (r"just a moment|check(ing)? your (connection|browser)|verify(ing)? (that )?you are (a )?human|"
+             r"are you a robot|security check|press (&|and) hold")
+
+
+def connection_check(page):
+    """True while the site shows a "Just a moment… checking your connection" page instead of its content."""
+    try:
+        text = page.title() + " " + page.locator("body").inner_text(timeout=3000)[:800]
+    except Exception:
+        return False
+    return bool(re.search(_CHECK_RX, text, re.I))
+
+
 def wait_for_human(page, is_done, log, what, timeout=300):
     """Pause while you solve a captcha / 2-step code / manual login in the browser window."""
     log(f"⏸  {what} — please finish it in the browser window (waiting up to {timeout // 60} min)…")
@@ -343,7 +356,10 @@ def _account_wall(page):
 
 
 _EMAIL_OPTION = r"^((sign|log) ?in|continue|apply|sign up|register) (with|using|by|via) (your )?e-?mail( address)?$|^use (your |my )?e-?mail$"
-_GOOGLE_OPTION = r"^(sign|log) ?in with google$|^continue with google$|^sign up with google$"
+_GOOGLE_OPTION = r"^\W*((sign|log) ?in|continue|sign up) with google$"  # (\W*: icon-font characters first)
+# any Google button, incl. ones next to a sign-up form (FDM: "Login with Google" / "Register with Google")
+_GOOGLE_ANY = r"^\W*((sign|log) ?in|login|continue|sign up|register|apply) (with|using|via) google$"
+_GOOGLE_LOGIN = r"^\W*((sign|log) ?in|login|continue) with google$"  # preferred: works for an existing account too
 
 
 def _signin_chooser(page):
@@ -361,13 +377,37 @@ def google_signed_in(context):
         return False
 
 
+GOOGLE_PASSWORD = ("Google asked for your Google password before letting this site in — the bot will show you its "
+                   "Chrome window next time so you can type it (it never types it), or use “Finish it myself”.")
+WINDOW = None  # set by the worker: None = hidden browser, "minimized" or "visible" = a real Chrome window
+
+
+def show_window(page, state="normal"):
+    """Restore (or minimize again) the bot's Chrome window, e.g. so you can type a password yourself."""
+    try:
+        cdp = page.context.new_cdp_session(page)
+        wid = cdp.send("Browser.getWindowForTarget")["windowId"]
+        cdp.send("Browser.setWindowBounds", {"windowId": wid, "bounds": {"windowState": state}})
+        if state == "normal":
+            page.bring_to_front()
+    except Exception:
+        pass
+
+
+GOOGLE_NEEDED = ("This site uses “Sign in with Google” — sign in to Google in the window the bot opens "
+                 "(or press “Sign in to Google” in Settings), then click Try again.")
+
+
 def handle_signin_chooser(page, log):
     """Pick a sign-in option: "Sign in with Google" when the bot's browser is signed in to your Google account
     (no new passwords or confirmation emails), otherwise "Sign in with email" with your company-site login.
     Returns (ok, message, page)."""
-    if has_text_control(page, _GOOGLE_OPTION) and google_signed_in(page.context):
+    if has_text_control(page, _GOOGLE_OPTION):
+        # always Google when it's offered — one account to remember (you asked for this)
+        if not google_signed_in(page.context):
+            return False, GOOGLE_NEEDED, page
         ok, msg, page = _google_signin(page, log)
-        if ok:
+        if ok or msg == GOOGLE_PASSWORD:
             return ok, msg, page
         log("  Google sign-in didn't finish — using email instead")
     if click_text(page, _EMAIL_OPTION):
@@ -376,6 +416,8 @@ def handle_signin_chooser(page, log):
         return True, "", page
     if has_text_control(page, _GOOGLE_OPTION):
         return _google_signin(page, log)
+    if _looks_like_form(page):
+        return True, "", page  # a sign-up form on the same page (FDM): fill that instead
     return False, "This site's sign-in page has no email option — use “Finish it myself”.", page
 
 
@@ -384,20 +426,46 @@ def _google_signin(page, log):
     Never types your Google password. Returns (ok, message, page)."""
     email, _ = _site_login()
     log("  sign-in page: chose “Sign in with Google”")
+    start_url = page.url
     try:
         with page.context.expect_page(timeout=8000) as pinfo:
-            click_text(page, _GOOGLE_OPTION)
+            click_text(page, _GOOGLE_LOGIN) or click_text(page, _GOOGLE_ANY)
         g = pinfo.value  # Google opened a pop-up
     except Exception:
         g = page  # Google opened in the same tab
     try:
+        # some sites go through their own redirect page first (FDM: /Popups/SingleSignOn.aspx)
+        try:
+            g.wait_for_url(re.compile(r"accounts\.google\."), timeout=15000)
+        except Exception:
+            pass
         g.wait_for_load_state("domcontentloaded", timeout=20000)
         g.wait_for_timeout(2500)
         # pick your account in Google's list — only when Google already knows it (no password box)
-        acct = g.get_by_text(re.compile(re.escape(email), re.I)) if email else None
-        if acct is not None and acct.count() and not g.locator("input[type=password]:visible").count():
-            acct.first.click()
-            page.wait_for_timeout(5000)  # (wait on the site's page: Google's pop-up may close itself)
+        if email and "google." in g.url and not g.locator("input[type=password]:visible").count():
+            acct = g.locator(f'[data-identifier="{email}" i]:visible, [data-email="{email}" i]:visible')
+            if not acct.count():
+                acct = g.get_by_text(re.compile(re.escape(email), re.I)).locator("visible=true")
+            if acct.count():
+                acct.first.click()
+                log(f"  Google: picked {email}")
+                page.wait_for_timeout(5000)  # (wait on the site's page: Google's pop-up may close itself)
+        # Google sometimes wants your password again for a new site: that's yours to type, never the bot's
+        if not g.is_closed() and "google." in g.url and g.locator("input[type=password]:visible").count():
+            if not WINDOW:
+                if g is not page:
+                    g.close()
+                else:
+                    page.goto(start_url, wait_until="domcontentloaded")
+                return False, GOOGLE_PASSWORD, page
+            show_window(g)
+            wait_for_human(g, lambda: g.is_closed() or "google." not in g.url
+                           or not g.locator("input[type=password]:visible").count(), log,
+                           "Google wants your Google password — type it in the Chrome window that just came up",
+                           timeout=240)
+            if WINDOW == "minimized" and not page.is_closed():
+                show_window(page, "minimized")
+            page.wait_for_timeout(3000)
         # the first time on a site, Google asks to share your name and email with it
         if not g.is_closed() and "google." in g.url:
             click_text(g, r"^(continue|allow|confirm)$", roles=("button",))
@@ -406,10 +474,16 @@ def _google_signin(page, log):
             log(f"  signed in with Google ({email})")
             page.wait_for_timeout(3000)
             return True, "", page
+        try:
+            from .store import DATA
+            g.screenshot(path=str(DATA / "last_google_signin.png"))  # to see what Google wanted
+        except Exception:
+            pass
+        log("  Google didn't let the bot through (" + g.title()[:60] + ") — picture saved in data/last_google_signin.png")
         if g is not page:
             g.close()
         else:
-            page.go_back(wait_until="domcontentloaded")  # back to the site's sign-in choices
+            page.goto(start_url, wait_until="domcontentloaded")  # back to the site's own page
             page.wait_for_timeout(2500)
     except Exception:
         pass
@@ -747,20 +821,35 @@ def apply_external(page, profile, job, auto_submit, log):
     profile = dict(profile, _portal=profile.get("_portal"))
     unanswered = []
     tried_account = tried_chooser = 0  # attempts; one more of each is allowed after creating an account
+    tried_google = False
     created = False
     title_seen = False
     last_filled, last_url = None, None
     claude_tries = {}  # page address -> times Claude picked a button there
     for step in range(10):
         title_seen = title_seen or shows_job_title(page, job)
-        if _signin_chooser(page):
+        if _signin_chooser(page) and not (tried_google and _looks_like_form(page)):
             if tried_chooser >= (2 if created else 1):
                 return "needs_input", ["Stuck on the site's sign-in page — use “Finish it myself”."], page
             tried_chooser += 1
+            tried_google = True
             ok, msg, page = handle_signin_chooser(page, log)
             if not ok:
                 return "needs_input", [msg], page
             continue
+        if not tried_google and has_text_control(page, _GOOGLE_ANY):
+            # Google offered next to a sign-up form: you want Google whenever it's offered
+            tried_google = True
+            if not google_signed_in(page.context):
+                return "needs_input", [GOOGLE_NEEDED], page
+            ok, msg, page = _google_signin(page, log)
+            if msg == GOOGLE_PASSWORD:
+                return "needs_input", [msg], page
+            if ok:
+                if not _looks_like_form(page):
+                    page = click_apply_button(page, log)
+                continue
+            log("  Google sign-in didn't work here — carrying on with the site's own form")
         if _account_wall(page):
             if tried_account >= (2 if created else 1):
                 return "needs_input", ["Still asked to sign in after creating the account — use “Finish it myself”."], page

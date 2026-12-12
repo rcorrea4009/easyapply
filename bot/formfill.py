@@ -375,12 +375,78 @@ def _pick_from_dropdown(page, box, answer):
     return None
 
 
+# Eploy's search-and-pick boxes (FDM: "Please Select  [Select]"): the list only exists after clicking Select
+_PICKER_JS = r"""() => Array.from(document.querySelectorAll('.itemPicker-cntr'))
+  .map((c, i) => { c.dataset.jbPicker = i; const h = c.querySelector('input[type=hidden][id$=hdnValue]');
+    const f = c.closest('fieldset'), l = f && f.querySelector('legend');
+    return {i, label: (l ? l.innerText : '').replace(/\s+/g, ' ').trim(), shown: c.getBoundingClientRect().width > 0,
+            empty: !h || !h.value || h.value === '0'}; })
+  .filter(p => p.shown && p.empty && p.label)"""
+
+
+def _click(loc):
+    try:
+        loc.click(timeout=4000)
+    except Exception:
+        loc.evaluate("e => e.click()")  # something (a banner, another open list) is covering it
+
+
+def _fill_pickers(page, profile, job, log):
+    """Fill search-and-pick boxes. Returns the questions still unanswered."""
+    left = []
+    try:
+        pickers = page.evaluate(_PICKER_JS)
+    except Exception:
+        return left
+    for p in pickers:
+        label = p["label"].lstrip("*✱ ").strip()
+        c = page.locator(f"[data-jb-picker='{p['i']}']")
+        opts = c.locator("li[role=option]:visible")
+        try:
+            box = c.locator("input.its-c-dropdown__input").first
+            for trigger in ("[id$=_lblChange]", "[id$=_btnChange]", "[id$=SelectButton]", ".itemPicker__placeholder-text"):
+                t = c.locator(trigger).first
+                if t.count():
+                    _click(t)
+                    page.wait_for_timeout(1200)
+                    if box.is_visible() or opts.count():
+                        break
+            texts = [t.strip() for t in opts.all_inner_texts()]
+            _remember_options(label, texts)
+            ans = answer_for(label, profile, job)
+            if not ans:
+                # a short list (years) goes to Claude as choices; a long one (every university) as a free answer
+                ans = answerer.answer(label, texts if len(texts) < 150 else None, log=log)
+            picked = None
+            if ans and ans not in texts:
+                for query in dict.fromkeys([ans, max(ans.split(), key=len)]):
+                    box.fill(query)
+                    page.wait_for_timeout(1800)
+                    texts = [t.strip() for t in opts.all_inner_texts()]
+                    if texts:
+                        break
+                exact = next((t for t in texts if t.lower() == ans.lower()), None)
+                ans = exact or (answerer.answer(label, texts, log=log) if texts else None)
+            if ans and ans in texts:
+                _click(opts.nth(texts.index(ans)))
+                page.wait_for_timeout(1000)
+                picked = ans
+            if picked:
+                log(f"  {label} -> {picked}")
+                continue
+            page.keyboard.press("Escape")
+        except Exception as e:
+            log(f"  could not fill '{label}': {e.__class__.__name__}")
+        left.append(label)
+    return left
+
+
 def _sig(f):
     # by question, not by box number: some sites (Dayforce) redraw their boxes, which renumbers them
     return (f["kind"], (f.get("label") or "").split(" | ")[0][:80] or f.get("idx"))
 
 
-def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=False, _depth=0, _seen=None):
+def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=False, _depth=0, _seen=None, _done=None):
     """Fill everything we can. Returns list of unanswered question labels (required ones).
     strict=True treats every question as required - for forms (like SEEK's) that insist on answers
     without marking the questions as required."""
@@ -406,7 +472,7 @@ def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=F
         return scope.locator(f'[data-jb-idx="{idx}"]').first
 
     uploaded = set()
-    done = set()  # questions already answered this pass
+    done = set() if _done is None else _done  # questions already answered (shared with follow-up passes)
     for f in fields:
         label = f.get("label", "")
         short = label.split(" | ")[0][:120]
@@ -578,7 +644,10 @@ def fill_fields(page, profile, job=None, root_selector=None, log=print, strict=F
         except Exception:
             new = []
         if new:
-            more = fill_fields(page, profile, job, root_selector, log=shown, strict=strict, _depth=_depth + 1, _seen=seen)
-            unanswered = list(dict.fromkeys(unanswered + more))
+            more = fill_fields(page, profile, job, root_selector, log=shown, strict=strict, _depth=_depth + 1, _seen=seen, _done=done)
+            # a box that failed the first time but was filled on the follow-up pass is answered
+            unanswered = [q for q in dict.fromkeys(unanswered + more) if q not in done]
+    if _depth == 0:
+        unanswered = list(dict.fromkeys(unanswered + _fill_pickers(page, profile, job, log)))
     # a question answered through one of its boxes is answered, even if a twin box was listed first
     return unanswered

@@ -3,7 +3,7 @@ import os
 import re
 from urllib.parse import quote_plus, urlparse
 
-from .common import applied_date, click_text, close_error_popups, has_text_control, visible, wait_for_human, fill_external, open_external, apply_external
+from .common import applied_date, click_text, connection_check, close_error_popups, has_text_control, visible, wait_for_human, fill_external, open_external, apply_external
 from .formfill import fill_fields
 
 
@@ -172,6 +172,9 @@ def apply(page, context, job, profile, auto_submit, log, background=False):
                      page.locator("body").inner_text()[:5000], re.I):
             log("SEEK: this job ad has expired — taking it off your list.")
             return "skipped", ["The job ad has expired on SEEK"], page
+        if connection_check(page):
+            log("SEEK: showing a “checking your connection” page instead of the job.")
+            return "error", ["SEEK showed a “checking your connection” page — press Try again"], page
         log("SEEK: no apply button found.")
         return "error", ["No apply button on the job page"], page
     label = (btn.inner_text() or "").lower()
