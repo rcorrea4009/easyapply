@@ -24,6 +24,9 @@ def job_from_url(url):
     host_bits = [b for b in re.split(r"[.\-]", u.hostname or "") if b and not re.fullmatch(r"wd\d+|\d+", b)]
     company = next((b for b in host_bits if b.lower() not in _HOST_NOISE), "")
     path = [p for p in unquote(u.path).split("/") if p]
+    # links straight to the form, e.g. Workday's .../Graduate---Digital-Advisory_JR101738/apply/applyManually
+    while path and re.fullmatch(r"(?i)apply(manually|withresume|.*autofill.*)?|autofillwithresume|useMyLastApplication|login|signin|[a-z]{2}-[A-Z]{2}", path[-1]):
+        path.pop()
     # e.g. Workday: /AccentureCareers/job/<place>/Developer-Automation-Tester_14862251
     if not company and path:
         company = re.sub(r"(?i)careers?$", "", path[0])
@@ -31,7 +34,8 @@ def job_from_url(url):
     if re.fullmatch(r"[\w-]*\d{4,}[\w-]*", slug) and len(path) > 1 and not re.search(r"[A-Za-z]{3}", slug):
         slug = path[-2]
     title = re.sub(r"[_-]?(JR|R|REQ)?\d{4,}$", "", slug, flags=re.I)
-    title = re.sub(r"[-_+]+", " ", title).strip()
+    title = re.sub(r"\s*-{3}\s*", " - ", re.sub(r"_", " ", title))   # "Graduate---Digital-Advisory" -> "Graduate - Digital Advisory"
+    title = re.sub(r"(?<! )-(?! )|\+", " ", title).strip()
     if not title or title.lower() in ("apply", "job", "jobs", "details"):
         title = "Job at " + (company.title() or u.hostname or "company site")
     return {
@@ -72,7 +76,7 @@ def _refresh_details(page, job):
     except Exception:
         return
     upd = {}
-    if d.get("title") and 2 < len(d["title"]) < 150 and not re.search(r"(?i)sign in|log ?in|error", d["title"]):
+    if d.get("title") and 2 < len(d["title"]) < 150 and not re.search(r"(?i)sign ?in|log ?in|error|create (an )?account|^apply|my information|start your application", d["title"]):
         upd["title"] = d["title"].splitlines()[0]
     if d.get("company") and len(d["company"]) < 60 and not job.get("company"):
         upd["company"] = d["company"]
