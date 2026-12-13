@@ -35,6 +35,16 @@ DEFAULT_PROFILE = {
     "requires_sponsorship": "No",
     "drivers_licence": "Yes",
     "willing_to_relocate": "No",
+    # ── Facts about you (asked once, on the My details tab). Empty = "ask me" ──
+    "citizenship": "",          # Australian citizen / New Zealand citizen / Permanent resident / Temporary visa
+    "security_clearance": "",   # None / Baseline / NV1 / NV2 / PV
+    "wwcc": "",                 # Working With Children Check: Yes / No
+    "previous_employers": "",   # comma separated, e.g. "Telstra, Woolworths"
+    "highest_education": "",
+    "criminal_record": "",      # No / Yes (only you set this)
+    "gender": "",               # identity answers: only ever what you choose here
+    "indigenous": "",
+    "disability": "",
     # Extra question -> answer pairs. If a question contains `match`, `answer` is used.
     "custom_answers": [],
 }

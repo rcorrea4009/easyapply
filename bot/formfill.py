@@ -172,6 +172,46 @@ def _ctx(profile, job):
     return d
 
 
+_YESNO_Q = re.compile(r"^(are|do|does|have|has|is|will|would|can|did)\b|\b(yes ?/ ?no)\b")
+
+
+def _yes_no_or(value, yes, ctx):
+    """Yes/No for a yes-no question, else the stored value itself (for a drop-down of choices)."""
+    if not value:
+        return None
+    return ("Yes" if yes else "No") if _YESNO_Q.search(ctx.get("_label", "")) else value
+
+
+def _citizenship(c):
+    cz, q = (c.get("citizenship") or "").lower(), c.get("_label", "")
+    if not cz:
+        return None
+    if not _YESNO_Q.search(q):
+        return c["citizenship"]                    # "What is your citizenship status?" -> pick from the list
+    asks_pr = "permanent" in q
+    country = next((k for k in ("australia", "new zealand") if k in q), None)
+    is_cit = "citizen" in cz and (country is None or country.split()[0] in cz)
+    is_pr = "permanent" in cz
+    return "Yes" if is_cit or (asks_pr and is_pr) else "No"
+
+
+def _clearance(c):
+    v = (c.get("security_clearance") or "").strip()
+    return _yes_no_or(v, v.lower() not in ("none", "no", ""), c)
+
+
+def _prev_worker(c):
+    """'Have you previously worked for X?': from your list of past employers, else your CV text."""
+    co = (c.get("company") or "").strip().lower()
+    past = [p.strip().lower() for p in (c.get("previous_employers") or "").split(",") if p.strip()]
+    if co and past:
+        return "Yes" if any(co in p or p in co for p in past) else "No"
+    cv = c.get("master_cv_text") or ""
+    if not cv or (co or "zzz") in cv.lower():
+        return None   # not known, or the CV mentions them: details matter, so Claude / you decide
+    return "No"
+
+
 def _fmt(text, ctx):
     try:
         return text.format(**ctx)
@@ -195,7 +235,7 @@ RULES = [
     # "Have you previously worked for Accenture?": No, unless that company is in the CV text you saved
     # (then it's left to Claude / you, as the details matter)
     (r"(previously|ever|before) (worked|been employed|employed)|former (employee|worker)|worked (for|at|with) (us|\w+) before|previous worker",
-     lambda c: None if (not c.get("master_cv_text") or (c.get("company") or "zzz").lower() in c["master_cv_text"].lower()) else "No"),
+     _prev_worker),
     (r"phone|mobile|contact number|telephone", "phone"),
     (r"post\s*code|postal|zip", "postcode"),
     (r"where are you (located|based)|are you based (near|in)|where do you (currently )?live",
@@ -210,11 +250,19 @@ RULES = [
     (r"salary|remuneration|expected (pay|compensation|rate)|pay expectation|desired pay", "salary_expectation"),
     (r"notice period|when can you start|start date|availability to start|available to start", "notice_period"),
     (r"sponsor", "requires_sponsorship"),
+    (r"citizen", _citizenship),
+    (r"security clearance|clearance (level|status)|\b(nv1|nv2|baseline|agsva)\b", _clearance),
+    (r"working with (children|vulnerable)|\bwwcc\b|blue card", lambda c: _yes_no_or(c.get("wwcc"), (c.get("wwcc") or "").lower().startswith("y"), c)),
+    (r"highest (level of )?(education|qualification|degree)", "highest_education"),
+    (r"\bgender\b|\bsex\b", lambda c: c.get("gender") or None),
+    (r"aboriginal|torres strait|indigenous|first nations|m[aā]ori", lambda c: c.get("indigenous") or None),
+    (r"disabilit", lambda c: c.get("disability") or None),
     (r"right to work|work rights|legally (authori[sz]ed|entitled|able)|authori[sz]ed to work|eligib|"
      r"citizen|permanent resident|visa", "work_rights"),
     (r"driver'?s? licen[cs]e|driving licen[cs]e|own (a )?(car|vehicle)", "drivers_licence"),
     (r"relocat", "willing_to_relocate"),
     (r"police check|background check|criminal (history|record) check|willing to undergo", lambda c: YES),
+    (r"criminal|convict(ed|ion)|offen[cs]es?\b", lambda c: c.get("criminal_record") or None),
     (r"years|how (many|much) experience|experience do you have", "years_experience"),
     (r"commute|travel to|comfortable (working|commuting)", lambda c: YES),
     (r"hear about|how did you find", lambda c: "Seek" if c.get("_portal") == "seek" else "LinkedIn"),
@@ -232,15 +280,23 @@ def dial_code(country):
     return f"{c} (+{code})" if code else None
 
 
+def qkey(q):
+    """A question as a lookup key: lower case, no '*', no punctuation, single spaces
+    ("Notice period*" and "notice period?" are the same question)."""
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s$%/&'-]", " ", (q or "").lower())).strip()
+
+
 def answer_for(label, profile, job=None):
     """Return the answer string for a question label, or None if we don't know."""
     ctx = _ctx(profile, job)
     low = (label or "").lower()
+    ctx["_label"] = low
+    qk = qkey(low)
     for item in profile.get("custom_answers") or []:
-        m = (item.get("match") or "").strip().lower()
+        m = qkey(item.get("match") or "")
         if re.search(r"pass ?word|passcode|\bpin\b", m):
             continue  # saved passwords are never typed into question boxes (or logged)
-        if m and m in low:
+        if m and m in qk:
             return _fmt(item.get("answer", ""), ctx)
     for pat, key in RULES:
         if re.search(pat, low):

@@ -94,6 +94,7 @@
       <button class="btn primary" onclick="addLink()">Apply to this link</button>
     </div>
     <p class="muted" id="hint"></p>
+    <p id="facts-nag" style="display:none;margin:4px 0" class="muted"></p>
     <div id="attention" onclick="showAttention()" style="display:none"></div>
   </div>
   <div class="card" style="padding:0">
@@ -117,6 +118,9 @@
 <section id="profile" class="tab">
   <div class="card"><h2>About you</h2><div class="grid" id="pf-basic"></div></div>
   <div class="card"><h2>Standard answers</h2><div class="grid" id="pf-answers"></div></div>
+  <div class="card" id="facts-card"><h2>Facts about you <span class="muted" style="font-weight:400">(answer once: the bot never guesses these)</span></h2>
+    <p class="muted">Application forms ask these all the time. Left on “Ask me”, the bot stops and asks you on that job instead of guessing. Identity questions are only ever answered with what you choose here.</p>
+    <div class="grid" id="pf-facts"></div></div>
   <div class="card">
     <h2>Standard cover letter (backup)</h2>
     <p class="muted">Used only when a tailored letter can't be written. You can use {job_title}, {company}, {first_name}, {last_name} — they're replaced for each job.</p>
@@ -244,13 +248,30 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
 /* ---------- profile ---------- */
 const BASIC = [['first_name','First name'],['last_name','Last name'],['email','Email'],['phone','Phone'],['city','City / suburb'],['postcode','Postcode'],['country','Country'],['linkedin_url','LinkedIn profile URL'],['website','Website / portfolio'],['headline','Current / target job title'],['resume_path','Resume file (full path, e.g. C:\\Users\\me\\Documents\\Resume.pdf)']];
 const ANS = [['years_experience','Years of experience'],['salary_expectation','Salary expectation (e.g. 85000)'],['notice_period','Notice period / start'],['work_rights','Right to work here? (Yes/No)'],['requires_sponsorship','Need visa sponsorship? (Yes/No)'],['drivers_licence','Driver licence? (Yes/No)'],['willing_to_relocate','Willing to relocate? (Yes/No)']];
+const ASK = ['', '— Ask me —'];
+const FACTS = [
+  ['citizenship', 'Citizenship / residency', ['Australian citizen', 'New Zealand citizen', 'Permanent resident', 'Temporary visa holder']],
+  ['security_clearance', 'Security clearance', ['None', 'Baseline', 'NV1', 'NV2', 'PV']],
+  ['wwcc', 'Working With Children Check', ['Yes', 'No']],
+  ['previous_employers', 'Companies you have worked for (comma separated)', null],
+  ['highest_education', 'Highest qualification (e.g. Bachelor of IT)', null],
+  ['criminal_record', 'Any criminal convictions?', ['No', 'Yes']],
+  ['gender', 'Gender (if a form asks)', ['Female', 'Male', 'Non-binary', 'Prefer not to say']],
+  ['indigenous', 'Aboriginal / Torres Strait Islander (if asked)', ['No', 'Yes', 'Prefer not to say']],
+  ['disability', 'Disability (if asked)', ['No', 'Yes', 'Prefer not to say']],
+];
+function factField([k, l, opts]) {
+  return opts ? `<div><label for="${k}">${esc(l)}</label><select id="${k}"><option value="">${ASK[1]}</option>${opts.map(o => `<option>${esc(o)}</option>`).join('')}</select></div>`
+              : field(k, l);
+}
 let PROFILE = {};
 function field(k, l) { return `<div><label for="${k}">${esc(l)}</label><input id="${k}"></div>`; }
 async function loadProfile() {
   PROFILE = await api('/api/profile');
   $('#pf-basic').innerHTML = BASIC.map(([k,l]) => field(k,l)).join('');
   $('#pf-answers').innerHTML = ANS.map(([k,l]) => field(k,l)).join('');
-  [...BASIC, ...ANS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => $('#'+k).value = PROFILE[k] || '');
+  $('#pf-facts').innerHTML = FACTS.map(factField).join('');
+  [...BASIC, ...ANS, ...FACTS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => $('#'+k).value = PROFILE[k] || '');
   $('#qa').innerHTML = ''; (PROFILE.custom_answers || []).forEach(x => addQA(x.match, x.answer));
 }
 function addQA(m='', a='') {
@@ -260,7 +281,7 @@ function addQA(m='', a='') {
 }
 async function saveProfile() {
   const p = {};
-  [...BASIC, ...ANS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => p[k] = $('#'+k).value.trim());
+  [...BASIC, ...ANS, ...FACTS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => p[k] = $('#'+k).value.trim());
   p.custom_answers = [...document.querySelectorAll('#qa .qa')].map(d => ({match:d.children[0].value.trim(), answer:d.children[1].value.trim()})).filter(x => x.match);
   PROFILE = await api('/api/profile', p);
   $('#pf-saved').textContent = 'Saved ✓'; setTimeout(() => $('#pf-saved').textContent = '', 2000);
@@ -309,7 +330,12 @@ function testLogin(p) { api('/api/login/'+p, {}); }
 /* ---------- jobs ---------- */
 let JOBS = [];
 const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped', blocked:'Site paused', submitting:'Sending…'};
-async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); }
+async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); nagFacts(); }
+function nagFacts() {
+  const open = FACTS.filter(([k]) => !['gender','indigenous','disability'].includes(k) && !(PROFILE[k] || '').trim()).length;
+  $('#facts-nag').style.display = open ? '' : 'none';
+  $('#facts-nag').innerHTML = `💡 ${open} quick facts about you aren't filled in yet, so the bot will stop and ask on jobs that need them. <a href="#" onclick="document.querySelector('nav button[data-tab=profile]').click();setTimeout(()=>$('#facts-card').scrollIntoView(),50);return false">Fill them in once</a>.`;
+}
 const NEEDS = j => ['needs_input', 'ready_for_review'].includes(j.status);
 function showAttention() { $('#filter').value = 'attention'; renderJobs(); window.scrollTo({top: 0, behavior: 'smooth'}); }
 let SEEN = null;
