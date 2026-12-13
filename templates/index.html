@@ -66,6 +66,7 @@
 <nav>
   <button data-tab="jobs" class="on">Jobs</button>
   <button data-tab="profile">My details</button>
+  <button data-tab="stats">Stats</button>
   <button data-tab="settings">Search &amp; location</button>
   <button data-tab="accounts">Accounts</button>
 </nav>
@@ -112,6 +113,15 @@
     </table>
   </div>
   <div class="card"><h2>Bot activity</h2><div id="log"></div></div>
+</section>
+
+<!-- STATS -->
+<section id="stats" class="tab">
+  <div class="card"><h2>Last 30 days</h2><div class="grid" id="st-tiles"></div></div>
+  <div class="card"><h2>Improvements <span class="muted" style="font-weight:400">(the bot suggests; nothing changes until you say yes)</span></h2>
+    <div id="imp"></div></div>
+  <div class="card"><h2>Problems by site</h2><div id="st-sites"></div></div>
+  <div class="card"><h2>Interviews by fit score</h2><p class="muted">Filled in from your emails (Accounts tab → Email). Shows whether the Screener's fit score predicts interviews.</p><div id="st-fit"></div></div>
 </section>
 
 <!-- PROFILE -->
@@ -250,6 +260,7 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === b.dataset.tab));
+  if (b.dataset.tab === 'stats') loadStats();
 });
 
 /* ---------- profile ---------- */
@@ -316,6 +327,47 @@ async function saveSettings() {
 }
 
 async function applyAnyway(id) { await api('/api/jobs/' + encodeURIComponent(id) + '/apply_anyway', {}); loadJobs(); }
+/* ---------- stats & learner ---------- */
+const CLASS = {transient:'Temporary network problem', site_changed:'Page the bot didn\'t understand', data_gap:'Question only you can answer',
+  auth:'Sign-in / account', blocked:'Robot check or blocked', closed:'Job closed', bug:'Bug in the bot', ai_unavailable:'Claude unavailable'};
+const tile = (n, l) => `<div class="card" style="margin:0;padding:12px"><div style="font-size:22px;font-weight:700">${n ?? '–'}</div><div class="muted">${esc(l)}</div></div>`;
+async function loadStats() {
+  const [s, L] = await Promise.all([api('/api/stats'), api('/api/learner')]);
+  $('#st-tiles').innerHTML = [
+    tile(s.sent, 'applications sent'), tile(s.zero_touch_rate == null ? '–' : s.zero_touch_rate + '%', 'sent with no help from you'),
+    tile(s.jobs_that_asked, 'jobs that needed your answer'), tile(s.verifier_holds, 'held by the Verifier'),
+    tile(s.screened_out, 'screened out as not a fit'), tile((s.outcomes || {}).interview || 0, 'interview invites'),
+    tile((s.outcomes || {}).declined || 0, 'declined'), tile(s.playbook_sites, 'sites with a learned route')].join('');
+  $('#st-sites').innerHTML = s.failures_by_site.length ? `<table><tr><th>Site</th><th>Problem</th><th>Times</th></tr>${s.failures_by_site.map(f =>
+      `<tr><td>${esc(f.site)}</td><td>${esc(CLASS[f['class']] || f['class'])}</td><td>${f.count}</td></tr>`).join('')}</table>` : '<p class="muted">No problems recorded.</p>';
+  const fb = Object.entries(s.by_fit || {});
+  $('#st-fit').innerHTML = fb.length ? `<table><tr><th>Fit</th><th>Applied (with an outcome)</th><th>Interviews</th><th>Declined</th></tr>${fb.map(([b, v]) =>
+      `<tr><td>${esc(b)}</td><td>${v.applied}</td><td>${v.interview}</td><td>${v.declined}</td></tr>`).join('')}</table>` : '<p class="muted">No outcomes yet.</p>';
+  let h = '';
+  if (L.repeat_questions.length) h += `<h3>Questions that keep stopping applications</h3><p class="muted">Answer once; used on every form after.</p>` +
+    L.repeat_questions.map(q => `<div class="qrow"><span class="q">${esc(q.question)} <span class="muted">(${q.jobs} jobs)</span></span>
+      <input class="imp-in" data-q="${esc(q.question)}" placeholder="Your answer"></div>`).join('') +
+    `<button class="btn primary small" onclick="saveImpAnswers()">Save answers</button>`;
+  if (L.style_proposals.length) h += `<h3>Writing rules learned from your edits</h3>` + L.style_proposals.map(p =>
+    `<div class="row"><span style="flex:1">${esc(p.text)}</span><button class="btn small primary" onclick="styleRule(this.dataset.t,'approve')" data-t="${esc(p.text)}">Use it</button><button class="btn small" onclick="styleRule(this.dataset.t,'reject')" data-t="${esc(p.text)}">No</button></div>`).join('');
+  if (L.style_rules.length) h += `<h3>Writing rules in use</h3>` + L.style_rules.map(r =>
+    `<div class="row"><span style="flex:1">✓ ${esc(r)}</span><button class="btn small" onclick="styleRule(this.dataset.t,'remove')" data-t="${esc(r)}">Remove</button></div>`).join('');
+  if (L.cv_lessons.length || L.skill_gaps.length) h += `<h3>Learned from declined applications</h3>` +
+    L.cv_lessons.slice(-8).map(x => `<div>📝 ${esc(x.text)} <span class="muted">(${x.count || 1}×)</span></div>`).join('') +
+    L.skill_gaps.slice(-8).map(x => `<div>🧩 Skill gap: ${esc(x.text)} <span class="muted">(${x.count || 1}×; never added to your CV)</span></div>`).join('');
+  const r = L.replay || {};
+  h += `<h3>Saved failures</h3><p class="muted">${s.snapshots} pages where an application stopped are saved. Re-testing fills them again offline with today's rules and answers.</p>` +
+    (r.at ? `<p>Last re-test ${esc(r.at.replace('T', ' ').slice(0, 16))}: <b>${r.improved}</b> of ${r.snapshots} would now get further.</p>` : '') +
+    `<button class="btn small" onclick="api('/api/learner/replay', {}).then(() => alert('Re-testing in the background — check back in a minute.'))">Re-test saved failures</button>`;
+  $('#imp').innerHTML = h;
+}
+async function saveImpAnswers() {
+  const answers = {}; document.querySelectorAll('.imp-in').forEach(i => { if (i.value.trim()) answers[i.dataset.q] = i.value.trim(); });
+  if (!Object.keys(answers).length) return;
+  await api('/api/answers', {answers}); loadStats();
+}
+async function styleRule(text, action) { await api('/api/learner/style', {text, action}); loadStats(); }
+
 async function runAutopilot() {
   await saveSettings();
   const r = await api('/api/autopilot/run', {});

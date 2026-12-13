@@ -186,7 +186,11 @@ def docs(job_id):
         return jsonify(ready=False)
     folder = tailor.job_dir(job_id)
     if request.method == "POST":
-        d["cover_letter"] = (request.json or {}).get("cover_letter", d["cover_letter"])
+        from bot import learner
+        new = (request.json or {}).get("cover_letter", d["cover_letter"])
+        learner.record_edit(job_id, d["cover_letter"], new)   # your edits teach the writer (with your OK)
+        d["cover_letter"] = new
+        get_worker().submit("learn_style")
         (folder / "documents.json").write_text(__import__("json").dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
         get_worker().submit("rerender", job_id=job_id)
     files = sorted(p.name for p in folder.glob("*.pdf"))
@@ -200,6 +204,42 @@ def doc_file(job_id, name):
     if not (folder / name).is_file():
         abort(404)
     return send_from_directory(folder, name)
+
+
+@app.get("/api/stats")
+def stats():
+    from bot import learner
+    return jsonify(learner.stats(int(request.args.get("days", 30))))
+
+
+@app.get("/api/learner")
+def learner_info():
+    from bot import learner
+    st = store._read("style.json", {})
+    lessons = store._read("lessons.json", {})
+    return jsonify(repeat_questions=learner.repeat_questions(), style_rules=st.get("rules", []),
+                   style_proposals=st.get("proposals", []), replay=store._read("replay_results.json", {}),
+                   playbooks={h: {"applied": p.get("applied", 0), "buttons": len(p.get("buttons", {}))}
+                              for h, p in store._read("playbooks.json", {}).items()},
+                   cv_lessons=lessons.get("cv_lessons", []), skill_gaps=lessons.get("skill_gaps", []))
+
+
+@app.post("/api/learner/style")
+def learner_style():
+    """{"text": rule, "action": "approve" | "reject" | "remove"}"""
+    from bot import learner
+    b = request.json or {}
+    if b.get("action") == "remove":
+        learner.remove_style_rule(b.get("text", ""))
+    else:
+        learner.decide_style(b.get("text", ""), b.get("action") == "approve")
+    return jsonify(ok=True)
+
+
+@app.post("/api/learner/replay")
+def learner_replay():
+    get_worker().submit("replay")
+    return jsonify(ok=True)
 
 
 @app.post("/api/autopilot/run")

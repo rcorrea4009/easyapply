@@ -746,8 +746,9 @@ _BUTTONS_JS = r"""() => {
 def _ask_claude_next(page, job, auto_submit, title_seen, log):
     """No obvious Next/Submit button: ask Claude which button moves the application on, and press it.
     Returns "clicked", "applied", "ready_for_review", or a message for you (None = nothing to say)."""
-    from . import answerer
-    if not answerer.available():
+    from . import answerer, learner
+    host = (re.match(r"https?://([^/:]+)", page.url or "") or [None, ""])[1].lower().removeprefix("www.")
+    if not answerer.available() and not learner.playbook(host):
         return None
     buttons, text = [], ""
     for attempt in range(3):  # the page may still be loading / redirecting (e.g. SuccessFactors)
@@ -762,7 +763,17 @@ def _ask_claude_next(page, job, auto_submit, title_seen, log):
         page.wait_for_timeout(3000)
     if not buttons:
         return "This company's page had no buttons the bot could read — use “Finish it myself”."
-    i, final, reason = answerer.next_step(text, buttons, log)
+    known = learner.playbook_choice(host, buttons)   # a button that worked on this site before
+    if known:
+        i, final = known
+        reason = "worked on this site before"
+        log(f"  playbook: click “{buttons[i][:50]}” (worked on {host} before)")
+    else:
+        if not answerer.available():
+            return None
+        i, final, reason = answerer.next_step(text, buttons, log)
+    if i is not None:
+        learner.CLICKS.append({"text": buttons[i], "final": bool(final)})
     if i is None:
         return (f"Claude looked at this page and couldn't see how to go on: {reason[:200]} — use “Finish it myself”."
                 if reason else None)

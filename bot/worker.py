@@ -8,7 +8,7 @@ import traceback
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import answerer, common, direct, formfill, orchestrator as orch, screener, store, seek, linkedin, tailor, verifier
+from . import answerer, common, direct, formfill, learner, orchestrator as orch, screener, store, seek, linkedin, tailor, verifier
 from .common import (GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in,
                      submit_external, wait_for_human)
 
@@ -194,7 +194,8 @@ class Worker:
         self._context()
         if self._pdf is None or not self._pdf.is_connected():
             try:
-                self._pdf = self._pw.chromium.launch(headless=True)
+                kw = {"executable_path": os.getenv("CHROME_PATH")} if os.getenv("CHROME_PATH") else {}
+                self._pdf = self._pw.chromium.launch(headless=True, **kw)
             except Exception:
                 self._pdf = self._pw.chromium.launch(headless=True, channel="chrome")
         return self._pdf
@@ -386,6 +387,15 @@ class Worker:
                         self._tailor(job, force=kw.get("force", False))
                 elif kind == "rerender":
                     self._rerender(kw["job_id"])
+                elif kind == "replay":
+                    self.busy = "Re-testing saved failures"
+                    rctx = self._pdf_browser().new_context(java_script_enabled=False)   # offline, scripts off
+                    try:
+                        learner.replay(rctx, store.get_profile(), log=self.log)
+                    finally:
+                        rctx.close()
+                elif kind == "learn_style":
+                    learner.propose_style_rules(log=self.log)
             except Exception as e:
                 self.log(f"✖ {kind} failed: {e}")
                 traceback.print_exc()
@@ -491,6 +501,7 @@ class Worker:
         answerer.start(job, store.get_profile())  # your real CV, not the tailored one
         fill_log = []
         exc = None
+        learner.CLICKS.clear()
         try:
             # always stop at the last page: only the Verifier (or you) decides to send
             status, unanswered, final_page = mod.apply(page, ctx, job, profile, submit_now,
@@ -499,6 +510,14 @@ class Worker:
             exc = e
             status, unanswered, final_page = "error", [f"{e.__class__.__name__}: {str(e)[:120]}"], page
         self.fill_logs[job_id] = fill_log
+        clicks = list(learner.CLICKS)
+        store.update_job(job_id, route=clicks)
+        early_cls = orch.classify(status, unanswered, exc)
+        if early_cls in (orch.SITE_CHANGED, orch.DATA_GAP, orch.BUG):   # keep the page to re-test fixes on later
+            try:
+                learner.save_snapshot(job, final_page, unanswered, fill_log, early_cls)
+            except Exception:
+                pass
         fields = {"status": status, "unanswered": unanswered, "updated": time.strftime("%Y-%m-%d %H:%M"),
                   # the choices offered for each unanswered question, shown as a drop-down on the Jobs tab
                   "question_options": {q: formfill.SEEN_OPTIONS[q] for q in unanswered if q in formfill.SEEN_OPTIONS}}
@@ -583,6 +602,9 @@ class Worker:
         fields["attempts"] = 0 if cls in (None, orch.DATA_GAP, orch.CLOSED) else tries + 1
         if submit_now and status == "applied":
             verifier.record_approval(site)   # you asked for it to be sent
+        if status == "applied":
+            learner.record_route(site, clicks)
+
         store.update_job(job_id, **fields)
         orch.event(job_id, "orchestrator", status, "; ".join(unanswered[:3]), error_class=cls, site=site,
                    autopilot=job.get("autopilot"))
@@ -665,6 +687,7 @@ class Worker:
             store.update_job(job_id, status="applied", applied_on=date.today().isoformat(), unanswered=[],
                              submit_proof=proof, submit_uncertain=False, auto_submitted=auto)
             orch.event(job_id, "submitter", "applied", proof=proof, auto=auto, autopilot=job.get("autopilot"))
+            learner.record_route(job.get("site_host") or orch.host_of(job.get("url")), job.get("route") or [])
             if not auto:
                 verifier.record_approval(job.get("site_host") or orch.host_of(job.get("url")))
             try:

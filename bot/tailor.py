@@ -136,6 +136,21 @@ def _call(client, content):
     return json.loads(text)
 
 
+def _learned():
+    """Writing rules you approved, and lessons from declined applications."""
+    from . import learner, store
+    rules = learner.style_rules()
+    lessons = store._read("lessons.json", {}).get("cv_lessons") or []
+    out = ""
+    if rules:
+        out += "<applicant_style_rules>\n" + "\n".join(f"- {r}" for r in rules) + "\n</applicant_style_rules>\n\n"
+    if lessons:
+        out += ("<lessons_from_declined_applications>\nEmphasis that would have helped in similar roles. Apply only "
+                "where the CV genuinely supports it; never add anything the CV doesn't show:\n"
+                + "\n".join(f"- {x.get('text')}" for x in lessons[-10:]) + "\n</lessons_from_declined_applications>\n\n")
+    return out
+
+
 def write_documents(job, description, profile, log=print):
     """Returns dict with cv, cover_letter, match_notes. Raises on failure."""
     import anthropic
@@ -151,7 +166,8 @@ def write_documents(job, description, profile, log=print):
     ask = (f"<applicant_details>\n{json.dumps(applicant, indent=1)}\n</applicant_details>\n\n"
            f"<job_ad>\nTitle: {job.get('title')}\nCompany: {job.get('company')}\n"
            f"Location: {job.get('location')}\n\n{description[:20000]}\n</job_ad>\n\n"
-           "Write the tailored CV and cover letter for this job.")
+           + _learned()
+           + "Write the tailored CV and cover letter for this job.")
     client = anthropic.Anthropic()
     log(f"  writing tailored CV + cover letter with Claude…")
     data = _call(client, cv_blocks + [{"type": "text", "text": ask}])
