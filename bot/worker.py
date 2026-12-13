@@ -8,7 +8,7 @@ import traceback
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import answerer, common, direct, formfill, learner, orchestrator as orch, screener, store, seek, linkedin, tailor, verifier
+from . import answerer, common, direct, formfill, inbox, learner, orchestrator as orch, screener, store, seek, linkedin, tailor, verifier
 from .common import (GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in,
                      submit_external, wait_for_human)
 
@@ -36,6 +36,8 @@ class Worker:
         self._recover_interrupted_submits()
         self._autopilot_lock = threading.Lock()
         self._autopilot_now = False
+        self._inbox_now = False
+        self._inbox_lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True).start()
         threading.Thread(target=self._autopilot_loop, daemon=True).start()
 
@@ -46,9 +48,77 @@ class Worker:
         self._autopilot_now = True
         return {"started": True}
 
+    def check_inbox_now(self):
+        if not inbox.configured():
+            return {"started": False, "why": "Add EMAIL_ADDRESS and EMAIL_APP_PASSWORD to your .env file first."}
+        if self._inbox_lock.locked():
+            return {"started": False, "why": "Already checking your email."}
+        self._inbox_now = True
+        return {"started": True}
+
+    def _check_inbox(self):
+        """Inbox agent (runs on the Autopilot thread; only link-opening needs the browser)."""
+        with self._inbox_lock:
+            try:
+                mails = inbox.fetch(log=self.log)
+            except Exception as e:
+                msg = str(e)
+                hint = (" Gmail needs an app password (not your normal password): see Accounts → Email."
+                        if "AUTHENTICATIONFAILED" in msg.upper() or "invalid credentials" in msg.lower() else "")
+                self.log(f"✖ Inbox: couldn't read your email ({e.__class__.__name__}: {msg[:120]}).{hint}")
+                st = store._read("inbox.json", {})
+                st["last_error"] = f"{msg[:200]}{hint}"
+                st["last_try"] = datetime.now().isoformat(timespec="seconds")
+                store._write("inbox.json", st)
+                return
+            acts = inbox.process(mails, log=self.log)
+            st = store._read("inbox.json", {})
+            st.pop("last_error", None)
+            store._write("inbox.json", st)
+            for n in acts["news"]:
+                self.log(f"🎉 {n['kind'].title()}: {n['title']} at {n['company']} — “{n['subject'][:80]}”")
+            for v in acts["verify"]:
+                self.submit("open_link", job_id=v["job"], link=v["link"])
+            for jid in acts["learn"]:
+                inbox.learn_from_decline(jid, log=self.log)
+
+    def _open_verification(self, job_id, link):
+        """Open an account-verification link from your email, then try the application again."""
+        job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
+        if not job:
+            return
+        self.busy = f"Confirming your account for {job.get('company')}"
+        page = self._context().new_page()
+        try:
+            page.goto(link, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(4000)
+            self.log(f"  ✓ opened the account confirmation link for {job.get('company')} — trying the application again")
+        except Exception as e:
+            self.log(f"  couldn't open the confirmation link ({e.__class__.__name__})")
+            return
+        finally:
+            try:
+                page.close()
+            except Exception:
+                pass
+        orch.event(job_id, "inbox", "verified")
+        if job.get("status") in ("needs_input", "blocked", "error"):
+            store.update_job(job_id, status="queued", unanswered=[])
+            self.submit("apply", job_id=job_id)
+
     def _autopilot_loop(self):
+        last_inbox = 0.0
         while True:
             time.sleep(20)
+            try:
+                if inbox.configured() and store.get_settings().get("email_check", True) and \
+                        (self._inbox_now or time.time() - last_inbox > 2 * 3600):
+                    self._inbox_now = False
+                    last_inbox = time.time()
+                    self._check_inbox()
+            except Exception as e:
+                self.log(f"✖ Inbox check failed: {e}")
+                traceback.print_exc()
             try:
                 s = store.get_settings()
                 due = manual = self._autopilot_now
@@ -394,6 +464,8 @@ class Worker:
                         learner.replay(rctx, store.get_profile(), log=self.log)
                     finally:
                         rctx.close()
+                elif kind == "open_link":
+                    self._open_verification(kw["job_id"], kw["link"])
                 elif kind == "learn_style":
                     learner.propose_style_rules(log=self.log)
             except Exception as e:

@@ -67,6 +67,8 @@ DEFAULT_SETTINGS = {
     "screen_jobs": True,
     "min_salary": "",
     "dealbreakers": "",
+    # Inbox agent: read emails about your applications every 2 hours (needs EMAIL_* in .env)
+    "email_check": True,
 }
 
 

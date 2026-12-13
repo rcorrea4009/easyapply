@@ -96,6 +96,7 @@
     </div>
     <p class="muted" id="hint"></p>
     <p id="facts-nag" style="display:none;margin:4px 0" class="muted"></p>
+    <div id="news" style="display:none;background:#e7f6ec;border:1px solid #b7e1c3;border-radius:8px;padding:10px;margin-top:8px"></div>
     <div id="attention" onclick="showAttention()" style="display:none"></div>
   </div>
   <div class="card" style="padding:0">
@@ -215,6 +216,23 @@
     </table>
     <p><button class="btn" onclick="loadEnv()">Check</button></p>
     <p class="muted">If a site asks for a verification code or "I'm not a robot", do it in the browser window the bot opens — it waits for you.</p>
+  </div>
+  <div class="card">
+    <h2>Email <span class="muted" style="font-weight:400">(optional: lets the bot see replies from employers)</span></h2>
+    <p>The bot reads <b>only</b> emails about your applications (from SEEK, LinkedIn, application websites, or companies you applied to),
+      in read-only mode: nothing is marked read, moved, deleted or sent. Every 2 hours it updates your jobs: confirmed, declined, interview.
+      For a decline it works out what your CV should push harder next time (only things your CV really shows) and notes skill gaps for you.
+      Account-confirmation emails from a careers site are clicked for you, only when the link is on that job's own website.</p>
+    <p><b>Gmail setup (2 minutes):</b> turn on 2-Step Verification for your Google account, then open <b>myaccount.google.com/apppasswords</b>,
+      create an app password called “Job bot” and copy the 16 letters. Then add these lines to your .env file and save:</p>
+    <pre style="background:#f6f7f9;padding:8px;border-radius:6px">EMAIL_ADDRESS=your Gmail address
+EMAIL_APP_PASSWORD=the 16 letters</pre>
+    <p class="muted">Not Gmail? Outlook, Yahoo and iCloud are worked out from your address; for others add EMAIL_IMAP_HOST=imap.yourprovider.com.
+      Email bodies are sent to Claude (with your own API key) only to sort them; nothing else is shared.</p>
+    <table style="max-width:620px"><tr><td>Email</td><td id="env-email"></td><td id="inbox-last" class="muted"></td>
+      <td><button class="btn small" onclick="checkInbox()">Check email now</button></td></tr></table>
+    <p id="inbox-err" class="bad"></p>
+    <table><thead><tr><th>Email</th><th>Sorted as</th><th>Job</th></tr></thead><tbody id="inbox-rows"></tbody></table>
   </div>
   <div class="card">
     <h2>Company websites the bot has accounts on</h2>
@@ -383,14 +401,32 @@ async function loadEnv() {
   $('#ca-rows').innerHTML = Object.entries(ca).map(([h, a]) => `<tr><td>${esc(h)}</td><td>${esc(a.company)}</td><td>${esc(a.status)}</td><td class="muted">${esc(a.when)}</td></tr>`).join('')
     || '<tr><td colspan="4" class="muted">None yet.</td></tr>';
   $('#env-seek').innerHTML = mark(e.seek); $('#env-linkedin').innerHTML = mark(e.linkedin); $('#env-claude').innerHTML = mark(e.claude);
+  $('#env-email').innerHTML = mark(e.email);
+  const ib = await api('/api/inbox');
+  $('#inbox-last').textContent = ib.last_check ? 'last checked ' + ib.last_check.replace('T', ' ').slice(0, 16) : '';
+  $('#inbox-err').textContent = ib.last_error ? '✗ ' + ib.last_error : '';
+  const KIND = {received:'✓ received', viewed:'👀 viewed', declined:'✗ declined', interview:'🎉 interview', assessment:'📝 assessment', offer:'🎉 offer', verification:'🔑 confirm account', other:'other'};
+  $('#inbox-rows').innerHTML = ib.log.slice().reverse().map(m => `<tr><td>${esc(m.subject)}<br><span class="muted">${esc(m.from)}</span></td><td>${KIND[m.kind] || esc(m.kind)}</td>
+     <td>${m.job ? esc(m.title + ' — ' + m.company) : '<span class="muted">no matching job</span>'}</td></tr>`).join('')
+    || '<tr><td colspan="3" class="muted">Nothing yet.</td></tr>';
   return e;
 }
 function testLogin(p) { api('/api/login/'+p, {}); }
+async function checkInbox() {
+  const r = await api('/api/inbox/check', {});
+  alert(r.started ? 'Checking your email in the background — refresh this tab in a minute.' : r.why);
+}
 
 /* ---------- jobs ---------- */
 let JOBS = [];
 const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped', blocked:'Site paused', submitting:'Sending…', not_a_fit:'Not a fit'};
-async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); nagFacts(); }
+async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); nagFacts(); loadNews(); }
+async function loadNews() {
+  const ib = await api('/api/inbox');
+  $('#news').style.display = ib.news.length ? '' : 'none';
+  $('#news').innerHTML = ib.news.map(n => `🎉 <b>${esc(n.kind === 'offer' ? 'Job offer' : n.kind === 'assessment' ? 'Assessment to do' : 'Interview invite')}</b>: ${esc(n.title)} at ${esc(n.company)} — “${esc(n.subject)}”`).join('<br>')
+    + ' <button class="btn small" onclick="api(\'/api/inbox/seen\', {}).then(loadNews)">Got it</button>';
+}
 function nagFacts() {
   const open = FACTS.filter(([k]) => !['gender','indigenous','disability'].includes(k) && !(PROFILE[k] || '').trim()).length;
   $('#facts-nag').style.display = open ? '' : 'none';
@@ -435,7 +471,9 @@ function renderJobs() {
   $('#appliedrows').innerHTML = applied.map(j => `<tr>
       <td><span class="portal ${j.portal}">${PNAME(j)}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a><br><span class="muted">${esc(j.company)}</span></td>
       <td>${esc(j.location)}</td>
-      <td><span class="st applied">${esc(j.applied_on === new Date().toLocaleDateString('en-CA') ? 'Today' : j.applied_on || '')}</span></td>
+      <td><span class="st applied">${esc(j.applied_on === new Date().toLocaleDateString('en-CA') ? 'Today' : j.applied_on || '')}</span>
+        ${j.outcome ? `<span class="st ${j.outcome === 'declined' ? 'error' : 'ready_for_review'}">${esc({declined:'Declined', interview:'Interview', assessment:'Assessment', offer:'Offer', viewed:'Viewed'}[j.outcome] || j.outcome)}</span>` : ''}
+        ${j.email_confirmed ? '<span class="muted" title="Confirmation email received">✉✓</span>' : ''}</td>
       <td class="row">${j.docs_ready ? `<button class="btn small" onclick="openDocs('${esc(j.id)}')">View CV &amp; letter</button>` : ''}</td></tr>`).join('')
     || '<tr><td colspan="4" class="muted" style="padding:14px">Nothing applied yet today.</td></tr>';
   const checked = new Set([...document.querySelectorAll('.pick:checked')].map(c => c.value));

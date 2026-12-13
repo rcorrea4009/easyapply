@@ -16,7 +16,8 @@ if not ENV.exists():
         shutil.copy(HERE / ".env.example", ENV)
     else:
         ENV.write_text("SEEK_EMAIL=\nSEEK_PASSWORD=\nSEEK_DOMAIN=au.seek.com\nLINKEDIN_EMAIL=\nLINKEDIN_PASSWORD=\n"
-                       "COMPANY_SITES_EMAIL=\nCOMPANY_SITES_PASSWORD=\nANTHROPIC_API_KEY=\n", encoding="utf-8")
+                       "COMPANY_SITES_EMAIL=\nCOMPANY_SITES_PASSWORD=\nANTHROPIC_API_KEY=\n"
+                       "EMAIL_ADDRESS=\nEMAIL_APP_PASSWORD=\nEMAIL_IMAP_HOST=\n", encoding="utf-8")
 load_dotenv(ENV, override=True)
 
 from bot import store, tailor  # noqa: E402
@@ -53,6 +54,7 @@ def env_status():
         "seek": has("SEEK_EMAIL") and has("SEEK_PASSWORD"),
         "linkedin": has("LINKEDIN_EMAIL") and has("LINKEDIN_PASSWORD"),
         "claude": has("ANTHROPIC_API_KEY"),
+        "email": has("EMAIL_ADDRESS") and has("EMAIL_APP_PASSWORD"),
     })
 
 
@@ -204,6 +206,28 @@ def doc_file(job_id, name):
     if not (folder / name).is_file():
         abort(404)
     return send_from_directory(folder, name)
+
+
+@app.get("/api/inbox")
+def inbox_info():
+    st = store._read("inbox.json", {})
+    return jsonify(last_check=st.get("last_check"), last_error=st.get("last_error"), log=st.get("log", [])[-25:],
+                   news=[n for n in st.get("news", []) if not n.get("seen")])
+
+
+@app.post("/api/inbox/check")
+def inbox_check():
+    load_dotenv(ENV, override=True)
+    return jsonify(get_worker().check_inbox_now())
+
+
+@app.post("/api/inbox/seen")
+def inbox_seen():
+    st = store._read("inbox.json", {})
+    for n in st.get("news", []):
+        n["seen"] = True
+    store._write("inbox.json", st)
+    return jsonify(ok=True)
 
 
 @app.get("/api/stats")

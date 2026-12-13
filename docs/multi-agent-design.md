@@ -201,17 +201,27 @@ Checks, in this order (code first, Claude last):
 | Passes on | `submitted` (with proof) or `unconfirmed`. |
 | On failure | Page changed after Submit with no confirmation: **don't press again**. Mark `unconfirmed` and let the Inbox agent / a later check of the job page settle it. If it's still unclear after 24 h, the job is shown to you. |
 
-### 3.9 Inbox agent (optional; needs your permission): new
+### 3.9 Inbox agent (optional; needs your permission): `bot/inbox.py`
 
-Only if you connect an email inbox (Gmail with an app password, or Gmail API, on your laptop; the login lives
-in `.env` like the others).
+Only if you connect an email inbox (Gmail with an app password, or any IMAP mailbox; the login lives in `.env`
+as `EMAIL_ADDRESS` / `EMAIL_APP_PASSWORD`). It opens the mailbox read-only and fetches with `BODY.PEEK`, so
+nothing is marked read, moved, deleted or sent. It checks every 2 hours, or when you press **Check email now**.
 
 | | |
 |---|---|
-| Receives | New emails from domains of sites you applied through. It reads nothing else. |
-| Decides | What each email is: account verification, application received, rejection, interview invite, other. |
-| Passes on | Verification link → Navigator opens it and resumes the job. Received → job `confirmed`. Rejection / interview → outcome recorded for the Learner, and interviews flagged to you straight away. |
-| On failure | Can't classify → left alone. It never replies to, deletes or sends any email. |
+| Receives | New emails that look like they're about applications: from SEEK, LinkedIn, application systems (Workday, Greenhouse, PageUp…), or a company you applied to, or with an application-type subject. Everything else is skipped unread. |
+| Decides | What each email is (received, viewed, declined, interview, assessment, offer, verification, other; Claude when available, simple rules otherwise) and which job it's about (company must match; the title decides between several). |
+| Passes on | Received/viewed → job confirmed. Interview/assessment/offer → outcome recorded and a banner on the Jobs tab. Verification → the link is opened **only if it's on that job's own website**, then the job is retried. **Declined → outcome recorded and handed to the Learner (3.10) to learn from.** |
+| On failure | Login refused → clear message on the Accounts tab (Gmail needs an app password). Can't classify or match → listed as "no matching job" and left alone. It never replies to, deletes or sends any email. |
+
+**Learning from declines.** Most rejection emails give no reason, so lessons are treated as likely explanations,
+not facts. For each decline, Claude compares the job ad, the CV that was sent and your real CV, and returns:
+- *CV lessons*: things your real CV shows that the sent CV under-sold, for similar roles (e.g. "for QA roles, put
+  the Playwright regression suite in the summary"). These go into the CV writer's prompt for future jobs, and the
+  Writing Critic's truth check still applies, so a lesson can never add something your CV doesn't show.
+- *Skill gaps*: requirements you don't meet. Shown to you on the Stats tab and given to the Screener; **never added
+  to a CV.**
+Repeated lessons are counted, so patterns across several declines stand out.
 
 Without this agent, a site that wants email verification puts the job in `needs_you` with "click the link we
 sent you, then press Continue".
@@ -353,8 +363,12 @@ Every agent reads and writes the job record in `data/jobs.json`. The parts each 
 | Form Filler | Rules, saved answers, Claude answerer | Answer memory, per-field source log |
 | Verifier | Job-title check before auto-submit | Full read-back check, probation |
 | Submitter | Per-portal submit, confirmation text | Proof record, never-twice guard |
-| Inbox agent | – | Optional, new |
-| Learner | – | New, plus replay suite and Stats tab |
+| Inbox agent | Built: `bot/inbox.py` | – |
+| Learner | Built: `bot/learner.py`, Stats tab | – |
+
+### Build status
+All seven steps below are built and were tested against fake sites, a fake mailbox and a stand-in for Claude.
+None has yet been tested on real SEEK, LinkedIn, Workday or a real inbox.
 
 ### Build order (each step is useful on its own)
 1. **Orchestrator states + events log + error classes.** Everything else reports into it.
