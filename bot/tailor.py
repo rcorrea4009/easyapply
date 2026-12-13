@@ -166,6 +166,36 @@ def write_documents(job, description, profile, log=print):
                + ". Rewrite it so none of them appear, keeping every fact the same. "
                  "Read the cover letter aloud in your head: it should sound like a real person.")
         data = _call(client, cv_blocks + [{"type": "text", "text": fix}])
+
+    # Writing Critic: every claim must come from your real CV. Up to 2 rewrites, else don't use it.
+    from . import critic
+    for attempt in range(3):
+        problems = critic.code_check(data, profile, description)
+        err = None
+        for _ in range(2):
+            try:
+                problems += critic.claude_check(client, cv_blocks, data, profile, MODEL)
+                err = None
+                break
+            except Exception as e:   # e.g. overloaded: try once more
+                err = e
+        if err is not None:
+            raise RuntimeError(f"the truth check couldn't run ({err.__class__.__name__}), so the tailored "
+                               "documents weren't used")
+        if not problems:
+            log("  ✓ truth check passed: everything in the new CV and letter is in your real CV")
+            data["critic"] = {"result": "pass", "rewrites": attempt}
+            return data
+        if attempt == 2:
+            raise RuntimeError("the tailored CV still claimed things your CV doesn't show ("
+                               + "; ".join(problems[:3])[:300] + "), so it wasn't used")
+        log("  fixing claims your CV doesn't support: " + "; ".join(problems[:4])[:300])
+        fix = (ask + "\n\nHere is your previous draft:\n" + json.dumps(data)
+               + "\n\nA fact-checker compared it with the real CV and found these problems:\n"
+               + "\n".join(f"- {p}" for p in problems)
+               + "\n\nRewrite it so every claim is supported by the CV: remove or correct each problem. "
+                 "Keep everything else, and keep it sounding natural with none of the banned phrases.")
+        data = _call(client, cv_blocks + [{"type": "text", "text": fix}])
     return data
 
 

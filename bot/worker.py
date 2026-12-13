@@ -477,6 +477,8 @@ class Worker:
                              "Using your standard CV and letter until you fix it.")
                 else:
                     self.log(f"  ⚠ couldn't write tailored documents ({e}) — using your standard CV and letter.")
+                    store.update_job(job_id, standard_docs=str(e)[:300])
+                    orch.event(job_id, "critic", "standard_docs", str(e)[:300])
             if res:
                 cv, cl, letter = res
                 profile = dict(profile, resume_path=str(cv), cover_letter_path=str(cl),

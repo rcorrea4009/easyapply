@@ -413,6 +413,8 @@ function renderJobs() {
            <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
            <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open ${j.portal === 'direct' ? 'the site' : 'on ' + PNAME(j)}</a></div>`;
     }
+    if (j.standard_docs && !j.docs_ready)
+      qs += `<div class="muted" style="margin-top:4px" title="${esc(j.standard_docs)}">📄 Sent with your standard CV: ${esc(j.standard_docs.slice(0, 140))}</div>`;
     if (j.status === 'not_a_fit')
       qs += `<div class="muted" style="margin-top:4px">Screener: ${(j.unanswered || []).map(esc).join(' ')}</div>`;
     const fit = j.fit_score != null ? `<span class="fit" title="How well your CV matches (Screener)">fit ${j.fit_score}</span>` : '';
