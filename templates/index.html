@@ -162,7 +162,15 @@
     <div class="switch"><input type="checkbox" id="tailor_docs"><label for="tailor_docs" style="margin:0;color:var(--ink)"><b>Write a new CV and cover letter for every job</b> (uses Claude — needs ANTHROPIC_API_KEY in .env)</label></div>
     <p class="muted">Before applying, the bot reads the job ad and rewrites your CV and letter to match it, using only facts from your real CV, in plain, natural language.</p>
     <div class="switch"><input type="checkbox" id="auto_submit"><label for="auto_submit" style="margin:0;color:var(--ink)"><b>Submit automatically</b></label></div>
-    <p class="muted">Off = the bot fills everything (on SEEK, LinkedIn and company websites) and stops on the final page. You'll see a <b>Review &amp; submit</b> button on the Jobs tab with a picture of the filled-in form; press Submit there. On = it sends applications straight away.</p>
+    <p class="muted">Off = the bot fills everything (on SEEK, LinkedIn and company websites) and stops on the final page. You'll see a <b>Review &amp; submit</b> button on the Jobs tab with a picture of the filled-in form; press Submit there. On = the <b>Verifier</b> checks each filled form first (right job, every answer reads back correctly, CV attached, no marketing boxes ticked, Claude finds nothing odd) and sends it only if all checks pass. On a site the bot hasn't used before, the first 2 applications always wait for you.</p>
+    <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+    <div class="switch"><input type="checkbox" id="autopilot"><label for="autopilot" style="margin:0;color:var(--ink)"><b>Autopilot</b>: find jobs and apply by itself at set times</label></div>
+    <p class="muted">At each time below, the bot searches, then applies to new jobs one by one with 2–6 minute gaps, never during quiet hours and never past your daily limit. Only Verifier-approved applications are sent; the rest wait on the Jobs tab. If more than half of the last 10 attempts fail, Autopilot switches itself off and tells you why.</p>
+    <div class="grid">
+      <div><label>Run at (24-hour times, comma separated)</label><input id="autopilot_times" placeholder="09:00, 14:00"></div>
+      <div><label>Quiet hours (no applying)</label><input id="quiet_hours" placeholder="23-7"></div>
+    </div>
+    <div class="row" style="margin-top:8px"><button class="btn small" onclick="runAutopilot()">Run Autopilot now</button> <span class="muted" id="ap-note"></span></div>
     <div class="grid" style="margin-top:8px">
       <div><label>Max applications per day</label><input id="max_per_day" type="number" min="1"></div>
       <div><label>Result pages per search</label><input id="pages_per_search" type="number" min="1" max="10"></div>
@@ -204,6 +212,7 @@
       <button class="btn primary" onclick="submitApp()">Submit application</button>
       <button class="btn" id="r-docs">View CV &amp; letter</button>
     </div>
+    <div id="r-checks" style="margin-bottom:10px"></div>
     <img id="r-img" style="width:100%;border:1px solid var(--line);border-radius:8px" alt="Filled-in application">
   </div>
 </div>
@@ -263,7 +272,7 @@ async function loadSettings() {
   SETTINGS = await api('/api/settings');
   $('#keywords').value = SETTINGS.keywords;
   $('#p_seek').checked = SETTINGS.portals.seek; $('#p_linkedin').checked = SETTINGS.portals.linkedin;
-  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit; $('#tailor_docs').checked = SETTINGS.tailor_docs; $('#background').checked = SETTINGS.background;
+  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit; $('#tailor_docs').checked = SETTINGS.tailor_docs; $('#background').checked = SETTINGS.background; $('#autopilot').checked = SETTINGS.autopilot; $('#autopilot_times').value = SETTINGS.autopilot_times || ''; $('#quiet_hours').value = SETTINGS.quiet_hours || '';
   $('#max_per_day').value = SETTINGS.max_per_day; $('#pages_per_search').value = SETTINGS.pages_per_search;
   renderLocs();
 }
@@ -274,8 +283,14 @@ function addLoc() { const v = $('#newloc').value.trim(); if (v) { SETTINGS.locat
 async function saveSettings() {
   SETTINGS = await api('/api/settings', { keywords: $('#keywords').value.trim(), locations: SETTINGS.locations,
     portals: {seek: $('#p_seek').checked, linkedin: $('#p_linkedin').checked}, easy_apply_only: $('#easy_apply_only').checked,
-    auto_submit: $('#auto_submit').checked, tailor_docs: $('#tailor_docs').checked, background: $('#background').checked, max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
+    auto_submit: $('#auto_submit').checked, tailor_docs: $('#tailor_docs').checked, background: $('#background').checked, autopilot: $('#autopilot').checked, autopilot_times: $('#autopilot_times').value.trim(), quiet_hours: $('#quiet_hours').value.trim() || '23-7', max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
   $('#st-saved').textContent = 'Saved ✓'; setTimeout(() => $('#st-saved').textContent = '', 2000);
+}
+
+async function runAutopilot() {
+  await saveSettings();
+  const r = await api('/api/autopilot/run', {});
+  $('#ap-note').textContent = r.started ? 'Started — watch the Bot activity on the Jobs tab.' : (r.why || '');
 }
 
 /* ---------- accounts ---------- */
@@ -427,6 +442,9 @@ function openReview(id) {
   RID = id; const j = JOBS.find(x => x.id === id) || {};
   $('#r-title').textContent = `${j.title} — ${j.company}`;
   $('#r-img').src = `/files/${encodeURIComponent(id)}/review.png?t=${Date.now()}`;
+  const v = j.verify || {};
+  $('#r-checks').innerHTML = (v.reasons || []).map(r => `<div style="color:var(--warn)">✋ ${esc(r)}</div>`).join('')
+    + (v.passed || []).map(p => `<div class="ok">✓ ${esc(p)}</div>`).join('');
   $('#r-docs').style.display = j.docs_ready ? '' : 'none';
   $('#r-docs').onclick = () => { $('#review').style.display='none'; openDocs(id); };
   $('#review').style.display = 'block';

@@ -194,6 +194,11 @@ def doc_file(job_id, name):
     return send_from_directory(folder, name)
 
 
+@app.post("/api/autopilot/run")
+def autopilot_run():
+    return jsonify(get_worker().run_autopilot_now())
+
+
 @app.get("/api/events")
 def events_log():
     from bot import orchestrator

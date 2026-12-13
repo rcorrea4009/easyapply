@@ -5,10 +5,10 @@ import re
 import threading
 import time
 import traceback
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import answerer, common, direct, formfill, orchestrator as orch, store, seek, linkedin, tailor
+from . import answerer, common, direct, formfill, orchestrator as orch, store, seek, linkedin, tailor, verifier
 from .common import (GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in,
                      submit_external, wait_for_human)
 
@@ -34,7 +34,105 @@ class Worker:
         self._google_asked = False # opened the Google sign-in window already (ask only once per run)
         self.fill_logs = {}        # job_id -> [{field, value, source}] of the last attempt (for the Verifier)
         self._recover_interrupted_submits()
+        self._autopilot_lock = threading.Lock()
+        self._autopilot_now = False
         threading.Thread(target=self._run, daemon=True).start()
+        threading.Thread(target=self._autopilot_loop, daemon=True).start()
+
+    # ── Autopilot (its own thread; it only queues work for the browser thread) ──
+    def run_autopilot_now(self):
+        if self._autopilot_lock.locked():
+            return {"started": False, "why": "Autopilot is already running."}
+        self._autopilot_now = True
+        return {"started": True}
+
+    def _autopilot_loop(self):
+        while True:
+            time.sleep(20)
+            try:
+                s = store.get_settings()
+                due = manual = self._autopilot_now
+                if s.get("autopilot") and not due:
+                    now = datetime.now()
+                    state = store._read("autopilot.json", {})
+                    for slot in re.findall(r"(\d{1,2})[:.](\d{2})", s.get("autopilot_times", "")):
+                        at = now.replace(hour=int(slot[0]) % 24, minute=int(slot[1]), second=0, microsecond=0)
+                        key = at.strftime("%Y-%m-%d %H:%M")
+                        if at <= now < at + timedelta(hours=3) and not state.get(key):
+                            state[key] = True
+                            store._write("autopilot.json", {k: v for k, v in state.items() if k[:10] >= (now - timedelta(days=7)).strftime("%Y-%m-%d")})
+                            due = True
+                            break
+                if due:
+                    self._autopilot_now = False
+                    with self._autopilot_lock:
+                        self._autopilot_run(manual=manual)
+            except Exception as e:
+                self.log(f"✖ Autopilot stopped this run: {e}")
+                traceback.print_exc()
+
+    def _wait_idle(self, timeout=1800):
+        end = time.time() + timeout
+        time.sleep(2)
+        while (self.q.qsize() or self.busy) and time.time() < end:
+            time.sleep(2)
+
+    def _wait_job(self, job_id, timeout=1800):
+        end = time.time() + timeout
+        while time.time() < end:
+            time.sleep(3)
+            j = next((x for x in store.get_jobs() if x["id"] == job_id), None)
+            if not j or j.get("status") not in ("queued", "applying", "submitting"):
+                return j
+        return None
+
+    def _autopilot_run(self, manual=False):
+        s = store.get_settings()
+        if orch.quiet_now(s):
+            self.log("Autopilot: quiet hours — not applying now.")
+            return
+        self.log("🛫 Autopilot: searching for new jobs…")
+        orch.event("-", "orchestrator", "autopilot_start")
+        self.submit("search")
+        self._wait_idle()
+        done = {"applied": 0, "ready_for_review": 0, "needs_input": 0, "skipped": 0, "other": 0, "paused": 0}
+        for job in [j for j in store.get_jobs() if j.get("status") == "new"]:
+            s = store.get_settings()
+            if not manual and not s.get("autopilot"):
+                self.log("Autopilot was switched off — stopping.")
+                break
+            if store.applied_today() >= int(s["max_per_day"]):
+                self.log(f"Autopilot: daily limit of {s['max_per_day']} reached.")
+                break
+            if orch.quiet_now(s):
+                self.log("Autopilot: quiet hours started — stopping for now.")
+                break
+            if not orch.autopilot_healthy():
+                store.save_settings({"autopilot": False})
+                msg = ("Autopilot switched itself off: more than half of the last 10 applications failed. "
+                       "Look at the errors on the Jobs tab, then switch it back on.")
+                self.log("⛔ " + msg)
+                orch.event("-", "orchestrator", "autopilot_off", msg)
+                break
+            if orch.site_paused(job.get("site_host") or orch.host_of(job["url"])):
+                done["paused"] += 1
+                continue
+            store.update_job(job["id"], autopilot=True, status="queued")
+            self.submit("apply", job_id=job["id"])
+            j = self._wait_job(job["id"]) or {}
+            st = j.get("status", "other")
+            done[st if st in done else "other"] += 1
+            if st == "applied":
+                gap = orch.next_gap()
+                self.log(f"Autopilot: next application in {gap // 60} min {gap % 60} s")
+                orch.wait_until(time.time() + gap)
+            else:
+                time.sleep(10)
+        summary = (f"Autopilot done: {done['applied']} sent, {done['ready_for_review']} waiting for your check, "
+                   f"{done['needs_input']} need your answer, {done['skipped']} skipped, {done['other']} other"
+                   + (f", {done['paused']} left for later because their site is paused." if done["paused"] else "."))
+        self.log("🛬 " + summary)
+        orch.event("-", "orchestrator", "autopilot_done", summary)
 
     def _recover_interrupted_submits(self):
         """The app stopped while pressing Submit: never send again blindly, ask you to check first."""
@@ -310,7 +408,8 @@ class Worker:
             store.update_job(job_id, status="blocked", unanswered=[msg])
             orch.event(job_id, "orchestrator", "blocked", msg)
             return
-        store.update_job(job_id, status="applying")
+        # when you asked to send it, mark it "submitting" so a crash mid-way never sends it twice
+        store.update_job(job_id, status="submitting" if submit_now else "applying")
         orch.event(job_id, "orchestrator", "applying", autopilot=job.get("autopilot"))
         if not self._ensure_login(job["portal"]):
             store.update_job(job_id, status="error", note="Not signed in")
@@ -346,7 +445,8 @@ class Worker:
         fill_log = []
         exc = None
         try:
-            status, unanswered, final_page = mod.apply(page, ctx, job, profile, bool(s["auto_submit"]) or submit_now,
+            # always stop at the last page: only the Verifier (or you) decides to send
+            status, unanswered, final_page = mod.apply(page, ctx, job, profile, submit_now,
                                                        self._capture(fill_log), background=background)
         except Exception as e:
             exc = e
@@ -434,12 +534,35 @@ class Worker:
         if tripped:
             self.log(f"  ⏸ pausing {site} until {tripped.replace('T', ' ')[:16]} so the bot doesn't get your account flagged")
         fields["attempts"] = 0 if cls in (None, orch.DATA_GAP, orch.CLOSED) else tries + 1
+        if submit_now and status == "applied":
+            verifier.record_approval(site)   # you asked for it to be sent
         store.update_job(job_id, **fields)
         orch.event(job_id, "orchestrator", status, "; ".join(unanswered[:3]), error_class=cls, site=site,
                    autopilot=job.get("autopilot"))
         if unanswered:
             self.log("  needs your answer: " + "; ".join(unanswered[:6]))
         self.log(f"   status: {status}")
+        if status == "ready_for_review":
+            self._verify(job_id, final_page, fill_log, site, auto=(bool(s.get("auto_submit")) or bool(s.get("autopilot")))
+                         and not job.get("submit_uncertain"))
+
+    def _verify(self, job_id, page, fill_log, site, auto):
+        """Verifier: check the filled form; send it only if every check passes and the site is trusted."""
+        job = next((j for j in store.get_jobs() if j["id"] == job_id), None) or {}
+        self.busy = f"Checking: {job.get('title', '')}"
+        v = verifier.check(page, job, fill_log, use_claude=auto, log=self.log)
+        if auto and v["ok"] and not verifier.trusted(site):
+            v["ok"] = False
+            v["reasons"].append(f"New site for the bot ({site}): its first {verifier.PROBATION} applications wait for you "
+                                f"({verifier.trust(site)} approved so far)")
+        for r in v["reasons"]:
+            self.log("  ✋ hold: " + r)
+        if v["ok"] and not v["reasons"]:
+            self.log("  ✓ all checks passed: " + "; ".join(v["passed"]))
+        store.update_job(job_id, verify=v)
+        orch.event(job_id, "verifier", "submit" if (auto and v["ok"]) else "hold", "; ".join(v["reasons"])[:300])
+        if auto and v["ok"]:
+            self._submit(job_id, auto=True)
 
 
     _FILL_RX = re.compile(r"^\s+(Claude answered: )?(?!company site|needs your|status|found |ticked|account|"
@@ -458,8 +581,9 @@ class Worker:
             self.log(msg)
         return log
 
-    def _submit(self, job_id):
-        """You pressed Submit on the website: press it on the filled-in form."""
+    def _submit(self, job_id, auto=False):
+        """Press Submit on the filled-in form: you pressed Submit on the website (auto=False),
+        or the Verifier approved it in Autopilot (auto=True)."""
         job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
         if not job:
             return
@@ -480,7 +604,9 @@ class Worker:
                 orch.event(job_id, "submitter", "needs_input", f"submit error {e.__class__.__name__}")
                 return
             if not ok:
+                self.review_pages[job_id] = page   # keep the filled form for you
                 store.update_job(job_id, status="ready_for_review")
+                orch.event(job_id, "submitter", "ready_for_review", "Submit button not found")
         if ok:
             proof = "unconfirmed"
             try:
@@ -490,13 +616,17 @@ class Worker:
             except Exception:
                 pass
             store.update_job(job_id, status="applied", applied_on=date.today().isoformat(), unanswered=[],
-                             submit_proof=proof, submit_uncertain=False)
-            orch.event(job_id, "submitter", "applied", proof=proof)
+                             submit_proof=proof, submit_uncertain=False, auto_submitted=auto)
+            orch.event(job_id, "submitter", "applied", proof=proof, auto=auto, autopilot=job.get("autopilot"))
+            if not auto:
+                verifier.record_approval(job.get("site_host") or orch.host_of(job.get("url")))
             try:
                 page.close()
             except Exception:
                 pass
             return
+        if auto:
+            return   # never re-fill and send by itself; it stays ready for you
         # The filled-in form is gone (app restarted etc.) – fill it again and submit straight away.
         self.log("  re-filling the form and submitting…")
         self._apply(job_id, submit_now=True)
@@ -508,6 +638,7 @@ class Worker:
         if not job:
             return
         self.busy = f"Opening {job['title']} for you"
+        verifier.reset_trust(job.get("site_host") or orch.host_of(job.get("url")), "you finished an application yourself")
         if not self._ensure_login(job["portal"]):
             return
         state = self._context().storage_state()          # your sign-ins, copied to the new window

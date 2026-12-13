@@ -49,6 +49,10 @@ DEFAULT_SETTINGS = {
     "tailor_docs": True,
     "max_per_day": 25,
     "pages_per_search": 2,
+    # Autopilot: search and apply by itself at these times, sending only what the Verifier approves
+    "autopilot": False,
+    "autopilot_times": "09:00, 14:00",
+    "quiet_hours": "23-7",
 }
 
 
