@@ -8,8 +8,11 @@ import traceback
 from datetime import date, datetime
 from pathlib import Path
 
-from . import answerer, formfill, store, seek, linkedin, tailor
-from .common import applied_date, google_signed_in, submit_external, wait_for_human
+from . import answerer, common, direct, formfill, store, seek, linkedin, tailor
+from .common import (GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in,
+                     submit_external, wait_for_human)
+
+MODULES = {"seek": seek, "linkedin": linkedin, "direct": direct}
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
 
