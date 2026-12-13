@@ -8,7 +8,7 @@ import traceback
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import answerer, common, direct, formfill, orchestrator as orch, store, seek, linkedin, tailor, verifier
+from . import answerer, common, direct, formfill, orchestrator as orch, screener, store, seek, linkedin, tailor, verifier
 from .common import (GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in,
                      submit_external, wait_for_human)
 
@@ -208,6 +208,24 @@ class Worker:
                 cv, cl = tailor.render(self._pdf_browser(), job, d, profile)
                 return cv, cl, d["cover_letter"]
         self.busy = f"Writing CV & letter: {job['title']}"
+        desc = self._description(job)
+        if desc is None:
+            return None  # applied before / ad expired — don't spend a Claude call writing documents for it
+        musts = (job.get("screen") or {}).get("must_haves") or []
+        if musts:   # what the Screener found matters most in this ad
+            desc += "\n\nMost important requirements in this ad (address the ones the CV genuinely shows):\n" + \
+                    "\n".join(f"- {m}" for m in musts)
+        data = tailor.write_documents(job, desc, profile, log=self.log)
+        cv, cl = tailor.render(self._pdf_browser(), job, data, profile)
+        store.update_job(job["id"], docs_ready=True, match_notes=data.get("match_notes", ""))
+        self.log(f"  ✓ tailored CV and cover letter saved ({cv.parent})")
+        return cv, cl, data["cover_letter"]
+
+    def _description(self, job):
+        """The job ad's text (fetched once, kept in the job's folder). None if expired or applied before."""
+        f = tailor.job_dir(job["id"]) / "description.txt"
+        if f.exists() and f.stat().st_size > 200:
+            return f.read_text(encoding="utf-8", errors="ignore")
         mod = MODULES.get(job["portal"], direct)
         if not self._ensure_login(job["portal"]):
             return None
@@ -216,15 +234,39 @@ class Worker:
             desc = mod.get_description(page, job)
             if applied_date(page) or re.search(r"no longer (advertised|available)|job (ad )?(has )?expired",
                                                page.locator("body").inner_text()[:5000], re.I):
-                return None  # applied before / ad expired — don't spend a Claude call writing documents for it
+                return None
         finally:
             page.close()
-        (tailor.job_dir(job["id"]) / "description.txt").write_text(desc, encoding="utf-8")  # for answering questions
-        data = tailor.write_documents(job, desc, profile, log=self.log)
-        cv, cl = tailor.render(self._pdf_browser(), job, data, profile)
-        store.update_job(job["id"], docs_ready=True, match_notes=data.get("match_notes", ""))
-        self.log(f"  ✓ tailored CV and cover letter saved ({cv.parent})")
-        return cv, cl, data["cover_letter"]
+        f.write_text(desc, encoding="utf-8")   # also read by the question answerer
+        return desc
+
+    def _screen(self, job, settings, profile):
+        """Screener. Returns True to go ahead with the application."""
+        if job.get("screen") or job.get("screen_override") or not settings.get("screen_jobs", True):
+            return True
+        self.busy = f"Screening: {job['title']}"
+        try:
+            desc = self._description(job)
+        except Exception as e:
+            self.log(f"  Screener: couldn't read the job ad ({e.__class__.__name__}) — applying anyway")
+            return True
+        if desc is None:
+            return True   # the portal's own apply step reports expired / already applied
+        res = screener.screen(job, desc, profile, settings, log=self.log)
+        store.update_job(job["id"], screen=res, fit_score=res.get("fit_score"))
+        orch.event(job["id"], "screener", res["decision"], "; ".join(res.get("reasons", []))[:300],
+                   fit=res.get("fit_score"))
+        score = f" (fit {res['fit_score']}/100)" if res.get("fit_score") is not None else ""
+        if res["decision"] == "skip":
+            self.log(f"  Screener: not a fit{score} — " + "; ".join(res["reasons"])[:200])
+            store.update_job(job["id"], status="not_a_fit", unanswered=res["reasons"][:3])
+            return False
+        if res["decision"] == "ask":
+            self.log(f"  Screener: needs to know something first{score}: " + "; ".join(res["missing_facts"]))
+            store.update_job(job["id"], status="needs_input", unanswered=res["missing_facts"][:5])
+            return False
+        self.log(f"  Screener: apply{score}" + (f" — {res['reasons'][0]}" if res.get("reasons") else ""))
+        return True
 
     def _rerender(self, job_id):
         job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
@@ -418,6 +460,9 @@ class Worker:
             store.update_job(job_id, status="error", unanswered=[
                 "The site showed a “checking your connection” page that didn't clear — press Try again"])
             return
+        if not submit_now and not self._screen(job, s, profile):
+            return
+        job = next((j for j in store.get_jobs() if j["id"] == job_id), job)
         key = os.getenv("ANTHROPIC_API_KEY", "").strip()
         if s.get("tailor_docs") and key and key == self._bad_key:
             self.log("  (Claude key in .env was rejected earlier — using your standard CV and letter.)")

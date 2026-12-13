@@ -63,6 +63,10 @@ DEFAULT_SETTINGS = {
     "autopilot": False,
     "autopilot_times": "09:00, 14:00",
     "quiet_hours": "23-7",
+    # Screener: skip clear mismatches before applying
+    "screen_jobs": True,
+    "min_salary": "",
+    "dealbreakers": "",
 }
 
 

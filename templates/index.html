@@ -36,7 +36,7 @@
   .st { font-size:12px; padding:2px 8px; border-radius:999px; white-space:nowrap; }
   .st.new{background:#f2f4f7;color:#475467} .st.queued,.st.applying{background:#eef2ff;color:#2d3f99}
   .st.applied{background:#e7f6ec;color:var(--ok)} .st.ready_for_review{background:#fff4e5;color:var(--warn)}
-  .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.external{background:#f2f4f7;color:#475467} .st.skipped{background:#f2f4f7;color:#98a2b3} .st.blocked{background:#fdecec;color:var(--bad)} .st.submitting{background:#eef2ff;color:#2d3f99}
+  .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.external{background:#f2f4f7;color:#475467} .st.skipped{background:#f2f4f7;color:#98a2b3} .st.blocked{background:#fdecec;color:var(--bad)} .st.submitting{background:#eef2ff;color:#2d3f99} .st.not_a_fit{background:#f2f4f7;color:#667085} .fit{font-size:11px;padding:1px 6px;border-radius:4px;background:#f2f4f7;color:#475467;margin-left:4px}
   .portal { font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; }
   .portal.seek{background:#fde8f1;color:#c4126d} .portal.linkedin{background:#e6f0fa;color:#0a66c2} .portal.direct{background:#e9f6ec;color:#1d7a35}
   .q { font-size:12px; color:var(--warn); margin-top:4px; }
@@ -168,6 +168,13 @@
     <div class="switch"><input type="checkbox" id="auto_submit"><label for="auto_submit" style="margin:0;color:var(--ink)"><b>Submit automatically</b></label></div>
     <p class="muted">Off = the bot fills everything (on SEEK, LinkedIn and company websites) and stops on the final page. You'll see a <b>Review &amp; submit</b> button on the Jobs tab with a picture of the filled-in form; press Submit there. On = the <b>Verifier</b> checks each filled form first (right job, every answer reads back correctly, CV attached, no marketing boxes ticked, Claude finds nothing odd) and sends it only if all checks pass. On a site the bot hasn't used before, the first 2 applications always wait for you.</p>
     <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+    <div class="switch"><input type="checkbox" id="screen_jobs"><label for="screen_jobs" style="margin:0;color:var(--ink)"><b>Screen jobs before applying</b></label></div>
+    <p class="muted">Claude reads each ad with your facts and CV and skips only clear mismatches (a clearance or citizenship you don't have, a different profession). Borderline jobs are still applied to. Skipped ones stay on the list as “Not a fit” with the reason and an <b>Apply anyway</b> button.</p>
+    <div class="grid">
+      <div><label>Minimum salary per year (optional)</label><input id="min_salary" placeholder="e.g. 65000"></div>
+      <div><label>Deal-breakers (comma separated, optional)</label><input id="dealbreakers" placeholder="e.g. commission only, night shift"></div>
+    </div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
     <div class="switch"><input type="checkbox" id="autopilot"><label for="autopilot" style="margin:0;color:var(--ink)"><b>Autopilot</b>: find jobs and apply by itself at set times</label></div>
     <p class="muted">At each time below, the bot searches, then applies to new jobs one by one with 2–6 minute gaps, never during quiet hours and never past your daily limit. Only Verifier-approved applications are sent; the rest wait on the Jobs tab. If more than half of the last 10 attempts fail, Autopilot switches itself off and tells you why.</p>
     <div class="grid">
@@ -293,7 +300,7 @@ async function loadSettings() {
   SETTINGS = await api('/api/settings');
   $('#keywords').value = SETTINGS.keywords;
   $('#p_seek').checked = SETTINGS.portals.seek; $('#p_linkedin').checked = SETTINGS.portals.linkedin;
-  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit; $('#tailor_docs').checked = SETTINGS.tailor_docs; $('#background').checked = SETTINGS.background; $('#autopilot').checked = SETTINGS.autopilot; $('#autopilot_times').value = SETTINGS.autopilot_times || ''; $('#quiet_hours').value = SETTINGS.quiet_hours || '';
+  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit; $('#tailor_docs').checked = SETTINGS.tailor_docs; $('#background').checked = SETTINGS.background; $('#autopilot').checked = SETTINGS.autopilot; $('#screen_jobs').checked = SETTINGS.screen_jobs !== false; $('#min_salary').value = SETTINGS.min_salary || ''; $('#dealbreakers').value = SETTINGS.dealbreakers || ''; $('#autopilot_times').value = SETTINGS.autopilot_times || ''; $('#quiet_hours').value = SETTINGS.quiet_hours || '';
   $('#max_per_day').value = SETTINGS.max_per_day; $('#pages_per_search').value = SETTINGS.pages_per_search;
   renderLocs();
 }
@@ -304,10 +311,11 @@ function addLoc() { const v = $('#newloc').value.trim(); if (v) { SETTINGS.locat
 async function saveSettings() {
   SETTINGS = await api('/api/settings', { keywords: $('#keywords').value.trim(), locations: SETTINGS.locations,
     portals: {seek: $('#p_seek').checked, linkedin: $('#p_linkedin').checked}, easy_apply_only: $('#easy_apply_only').checked,
-    auto_submit: $('#auto_submit').checked, tailor_docs: $('#tailor_docs').checked, background: $('#background').checked, autopilot: $('#autopilot').checked, autopilot_times: $('#autopilot_times').value.trim(), quiet_hours: $('#quiet_hours').value.trim() || '23-7', max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
+    auto_submit: $('#auto_submit').checked, tailor_docs: $('#tailor_docs').checked, background: $('#background').checked, autopilot: $('#autopilot').checked, screen_jobs: $('#screen_jobs').checked, min_salary: $('#min_salary').value.trim(), dealbreakers: $('#dealbreakers').value.trim(), autopilot_times: $('#autopilot_times').value.trim(), quiet_hours: $('#quiet_hours').value.trim() || '23-7', max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
   $('#st-saved').textContent = 'Saved ✓'; setTimeout(() => $('#st-saved').textContent = '', 2000);
 }
 
+async function applyAnyway(id) { await api('/api/jobs/' + encodeURIComponent(id) + '/apply_anyway', {}); loadJobs(); }
 async function runAutopilot() {
   await saveSettings();
   const r = await api('/api/autopilot/run', {});
@@ -329,7 +337,7 @@ function testLogin(p) { api('/api/login/'+p, {}); }
 
 /* ---------- jobs ---------- */
 let JOBS = [];
-const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped', blocked:'Site paused', submitting:'Sending…'};
+const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped', blocked:'Site paused', submitting:'Sending…', not_a_fit:'Not a fit'};
 async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); nagFacts(); }
 function nagFacts() {
   const open = FACTS.filter(([k]) => !['gender','indigenous','disability'].includes(k) && !(PROFILE[k] || '').trim()).length;
@@ -367,7 +375,7 @@ function renderJobs() {
   document.querySelectorAll('.qa-in').forEach(i => { TYPED[i.dataset.q] = i.value; });
   const f = $('#filter').value, pf = $('#pfilter').value, q = $('#q').value.toLowerCase();
   const match = j => (!pf || j.portal === pf) && (!q || (j.title+' '+j.company).toLowerCase().includes(q));
-  const ORDER = {needs_input:0, ready_for_review:1, error:2, blocked:2, external:2, submitting:3, applying:3, queued:3, new:4, skipped:6};
+  const ORDER = {needs_input:0, ready_for_review:1, error:2, blocked:2, external:2, submitting:3, applying:3, queued:3, new:4, not_a_fit:5, skipped:6};
   const rows = JOBS.filter(j => j.status !== 'applied' && (f === 'attention' ? NEEDS(j) : (!f || j.status === f)) && match(j))
                    .map((j, i) => [j, i]).sort((a, b) => ((ORDER[a[0].status] ?? 4) - (ORDER[b[0].status] ?? 4)) || (a[1] - b[1])).map(x => x[0]);
   const applied = JOBS.filter(j => j.status === 'applied' && match(j));
@@ -382,7 +390,7 @@ function renderJobs() {
   $('#jobrows').innerHTML = rows.map(j => {
     const tag = PNAME(j);
     const easy = j.easy_apply ? ' · <span class="muted">Easy Apply</span>' : '';
-    const qlist = (j.unanswered || []);
+    const qlist = j.status === 'not_a_fit' ? [] : (j.unanswered || []);
     const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|the site says|went through|stuck on|still asked|account created|the company|the job is closed|the app stopped|sending failed|[\w.-]+ is paused|applies on|this site|this company|creating an account|\w+error)/i.test(q);
     const asks = qlist.filter(isQuestion), notes = qlist.filter(q => !isQuestion(q));
     let qs = notes.length ? `<div class="q">⚠ ${notes.map(esc).join('<br>⚠ ')}</div>` : '';
@@ -405,14 +413,18 @@ function renderJobs() {
            <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
            <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open ${j.portal === 'direct' ? 'the site' : 'on ' + PNAME(j)}</a></div>`;
     }
+    if (j.status === 'not_a_fit')
+      qs += `<div class="muted" style="margin-top:4px">Screener: ${(j.unanswered || []).map(esc).join(' ')}</div>`;
+    const fit = j.fit_score != null ? `<span class="fit" title="How well your CV matches (Screener)">fit ${j.fit_score}</span>` : '';
     const done = j.status === 'applied';
     return `<tr class="${NEEDS(j) ? 'attn' : ''}">
       <td><input type="checkbox" class="pick" value="${esc(j.id)}" ${checked.has(j.id)?'checked':''} ${done?'disabled':''}></td>
-      <td><span class="portal ${j.portal}">${tag}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a>${easy}<br><span class="muted">${esc(j.company)} ${j.salary ? '· '+esc(j.salary) : ''}</span>${qs}</td>
+      <td><span class="portal ${j.portal}">${tag}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a>${fit}${easy}<br><span class="muted">${esc(j.company)} ${j.salary ? '· '+esc(j.salary) : ''}</span>${qs}</td>
       <td>${esc(j.location)}</td>
       <td><span class="st ${j.status}">${LABEL[j.status] || j.status}</span></td>
       <td><div class="row">
-        ${done || j.status === 'ready_for_review' ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error','external','blocked'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
+        ${j.status === 'not_a_fit' ? `<button class="btn small" onclick="applyAnyway('${esc(j.id)}')">Apply anyway</button>` : ''}
+        ${done || ['ready_for_review','not_a_fit'].includes(j.status) ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error','external','blocked'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
         ${j.status === 'ready_for_review' ? `<button class="btn primary small" onclick="openReview('${esc(j.id)}')">Review &amp; submit</button>` : ''}
         ${['ready_for_review','needs_input','error','external'].includes(j.status) ? `<button class="btn small" onclick="mark('${esc(j.id)}','applied')">I submitted it</button>` : ''}
         <button class="btn small" onclick="${j.docs_ready ? `openDocs('${esc(j.id)}')` : `writeDocs('${esc(j.id)}')`}">${j.docs_ready ? 'View CV & letter' : 'Write CV & letter'}</button>

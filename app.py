@@ -116,6 +116,14 @@ def add_job():
     return jsonify(job)
 
 
+@app.post("/api/jobs/<job_id>/apply_anyway")
+def apply_anyway(job_id):
+    """The Screener said "not a fit" but you want to apply."""
+    store.update_job(job_id, screen_override=True, status="queued", unanswered=[])
+    get_worker().submit("apply", job_id=job_id)
+    return jsonify(ok=True)
+
+
 @app.post("/api/submit/<job_id>")
 def submit(job_id):
     store.update_job(job_id, status="queued")
