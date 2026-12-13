@@ -8,7 +8,7 @@ import traceback
 from datetime import date, datetime
 from pathlib import Path
 
-from . import answerer, common, direct, formfill, store, seek, linkedin, tailor
+from . import answerer, common, direct, formfill, orchestrator as orch, store, seek, linkedin, tailor
 from .common import (GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in,
                      submit_external, wait_for_human)
 
@@ -32,7 +32,18 @@ class Worker:
         self.logged_in = {"seek": False, "linkedin": False}
         self._windowed = False     # a site blocked the hidden browser, so use a minimized window from now on
         self._google_asked = False # opened the Google sign-in window already (ask only once per run)
+        self.fill_logs = {}        # job_id -> [{field, value, source}] of the last attempt (for the Verifier)
+        self._recover_interrupted_submits()
         threading.Thread(target=self._run, daemon=True).start()
+
+    def _recover_interrupted_submits(self):
+        """The app stopped while pressing Submit: never send again blindly, ask you to check first."""
+        for j in store.get_jobs():
+            if j.get("status") == "submitting":
+                store.update_job(j["id"], status="needs_input", submit_uncertain=True, unanswered=[
+                    "The app stopped while sending this application. Check your email or the site, then "
+                    "mark it applied, or press Apply to send it again."])
+                orch.event(j["id"], "orchestrator", "needs_input", "interrupted during submit")
 
     # ── logging ─────────────────────────────────────────────
     def log(self, msg):
@@ -223,7 +234,7 @@ class Worker:
                 elif kind == "search":
                     self._search()
                 elif kind == "apply":
-                    self._apply(kw["job_id"])
+                    self._apply(kw["job_id"], submit_now=kw.get("submit_now", False))
                 elif kind == "submit":
                     self._submit(kw["job_id"])
                 elif kind == "finish":
@@ -291,7 +302,16 @@ class Worker:
                 old.close()
             except Exception:
                 pass
+        host = job.get("site_host") or orch.host_of(job["url"])
+        until = orch.site_paused(host)
+        if until:
+            msg = f"{host} is paused until {until.replace('T', ' ')[:16]} after repeated failures or a bot check."
+            self.log("  " + msg)
+            store.update_job(job_id, status="blocked", unanswered=[msg])
+            orch.event(job_id, "orchestrator", "blocked", msg)
+            return
         store.update_job(job_id, status="applying")
+        orch.event(job_id, "orchestrator", "applying", autopilot=job.get("autopilot"))
         if not self._ensure_login(job["portal"]):
             store.update_job(job_id, status="error", note="Not signed in")
             return
@@ -323,11 +343,15 @@ class Worker:
         background = bool(s.get("background", True)) and not self._visible
         formfill.SEEN_OPTIONS.clear()
         answerer.start(job, store.get_profile())  # your real CV, not the tailored one
+        fill_log = []
+        exc = None
         try:
             status, unanswered, final_page = mod.apply(page, ctx, job, profile, bool(s["auto_submit"]) or submit_now,
-                                                       self.log, background=background)
+                                                       self._capture(fill_log), background=background)
         except Exception as e:
+            exc = e
             status, unanswered, final_page = "error", [f"{e.__class__.__name__}: {str(e)[:120]}"], page
+        self.fill_logs[job_id] = fill_log
         fields = {"status": status, "unanswered": unanswered, "updated": time.strftime("%Y-%m-%d %H:%M"),
                   # the choices offered for each unanswered question, shown as a drop-down on the Jobs tab
                   "question_options": {q: formfill.SEEN_OPTIONS[q] for q in unanswered if q in formfill.SEEN_OPTIONS}}
@@ -384,11 +408,55 @@ class Worker:
                 store.update_job(job_id, status="queued")
                 self.submit("apply", job_id=job_id)
                 return
+        # ── Orchestrator: classify the outcome and apply that class's rule ──
+        cls = orch.classify(status, unanswered, exc)
+        try:
+            site = orch.host_of(final_page.url) or host
+        except Exception:
+            site = host
+        fields["site_host"] = site
+        fields["error_class"] = cls
+        tries = int(job.get("attempts") or 0)
+        if cls == orch.BUG:
+            where = orch.save_bug(job_id, exc, final_page)
+            self.log(f"  ✖ bug in the bot ({exc.__class__.__name__}) — details saved in {where}")
+        if cls in (orch.TRANSIENT, orch.BUG) and tries < (len(orch.RETRY_WAITS) if cls == orch.TRANSIENT else 1):
+            wait = orch.RETRY_WAITS[tries]
+            self.log(f"  temporary problem ({unanswered[0][:80] if unanswered else cls}) — trying again in {wait}s")
+            store.update_job(job_id, status="queued", attempts=tries + 1, unanswered=[], error_class=cls,
+                             note=f"retry {tries + 1} in {wait}s")
+            orch.event(job_id, "orchestrator", "queued", f"retry after {cls}", error_class=cls)
+            threading.Timer(wait, lambda: self.submit("apply", job_id=job_id, submit_now=submit_now)).start()
+            return
+        if cls == orch.BLOCKED:
+            fields["status"] = status = "blocked"
+        tripped = orch.record_site(site, ok=cls is None, error_class=cls)
+        if tripped:
+            self.log(f"  ⏸ pausing {site} until {tripped.replace('T', ' ')[:16]} so the bot doesn't get your account flagged")
+        fields["attempts"] = 0 if cls in (None, orch.DATA_GAP, orch.CLOSED) else tries + 1
         store.update_job(job_id, **fields)
+        orch.event(job_id, "orchestrator", status, "; ".join(unanswered[:3]), error_class=cls, site=site,
+                   autopilot=job.get("autopilot"))
         if unanswered:
             self.log("  needs your answer: " + "; ".join(unanswered[:6]))
         self.log(f"   status: {status}")
 
+
+    _FILL_RX = re.compile(r"^\s+(Claude answered: )?(?!company site|needs your|status|found |ticked|account|"
+                          r"SEEK|LinkedIn)(.+?) -> (.+)$")
+
+    def _capture(self, fill_log):
+        """A log function that also keeps every "question -> answer" line for the Verifier."""
+        def log(msg):
+            m = self._FILL_RX.match(msg or "")
+            if m:
+                if m.group(2).startswith("uploaded "):   # "uploaded resume -> Resume/CV*"
+                    fill_log.append({"field": m.group(3).strip(), "value": m.group(2)[9:].strip(), "source": "upload"})
+                else:
+                    fill_log.append({"field": m.group(2).strip(), "value": m.group(3).strip(),
+                                     "source": "claude" if m.group(1) else "rules"})
+            self.log(msg)
+        return log
 
     def _submit(self, job_id):
         """You pressed Submit on the website: press it on the filled-in form."""
@@ -400,12 +468,30 @@ class Worker:
         ok = False
         if page is not None:
             self.busy = f"Submitting: {job['title']}"
+            store.update_job(job_id, status="submitting")   # if the app dies now, it won't send again blindly
+            orch.event(job_id, "submitter", "submitting")
             try:
                 ok = submit_external(page, self.log) if job.get("company_site") else mod.submit(page, self.log)
             except Exception as e:
                 self.log(f"  submit failed: {e}")
+                # pressed or not? can't tell, so don't send it a second time without you
+                store.update_job(job_id, status="needs_input", submit_uncertain=True, unanswered=[
+                    f"Sending failed part-way ({e.__class__.__name__}). Check the site or your email before trying again."])
+                orch.event(job_id, "submitter", "needs_input", f"submit error {e.__class__.__name__}")
+                return
+            if not ok:
+                store.update_job(job_id, status="ready_for_review")
         if ok:
-            store.update_job(job_id, status="applied", applied_on=date.today().isoformat(), unanswered=[])
+            proof = "unconfirmed"
+            try:
+                body = page.locator("body").inner_text()[:20000]
+                if common._DONE.search(body) or applied_date(page):
+                    proof = "confirmation_page"
+            except Exception:
+                pass
+            store.update_job(job_id, status="applied", applied_on=date.today().isoformat(), unanswered=[],
+                             submit_proof=proof, submit_uncertain=False)
+            orch.event(job_id, "submitter", "applied", proof=proof)
             try:
                 page.close()
             except Exception:

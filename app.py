@@ -84,8 +84,12 @@ def jobs():
 
 @app.post("/api/apply")
 def apply():
+    from bot import orchestrator
     ids = (request.json or {}).get("ids", [])
     w = get_worker()
+    for j in store.get_jobs():
+        if j["id"] in ids and j.get("status") == "blocked":   # you pressed Try again: re-open that site
+            orchestrator.reopen_site(j.get("site_host") or orchestrator.host_of(j.get("url")))
     for i in ids:
         store.update_job(i, status="queued")
         w.submit("apply", job_id=i)
@@ -188,6 +192,21 @@ def doc_file(job_id, name):
     if not (folder / name).is_file():
         abort(404)
     return send_from_directory(folder, name)
+
+
+@app.get("/api/events")
+def events_log():
+    from bot import orchestrator
+    return jsonify(orchestrator.events(request.args.get("job"), limit=int(request.args.get("limit", 300))))
+
+
+@app.route("/api/sites", methods=["GET", "POST"])
+def sites():
+    """Sites paused by the circuit breaker; POST {"reopen": host} to re-open one."""
+    from bot import orchestrator
+    if request.method == "POST":
+        orchestrator.reopen_site((request.json or {}).get("reopen", ""))
+    return jsonify(orchestrator.paused_sites())
 
 
 @app.get("/api/status")

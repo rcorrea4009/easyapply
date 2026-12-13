@@ -36,7 +36,7 @@
   .st { font-size:12px; padding:2px 8px; border-radius:999px; white-space:nowrap; }
   .st.new{background:#f2f4f7;color:#475467} .st.queued,.st.applying{background:#eef2ff;color:#2d3f99}
   .st.applied{background:#e7f6ec;color:var(--ok)} .st.ready_for_review{background:#fff4e5;color:var(--warn)}
-  .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.external{background:#f2f4f7;color:#475467} .st.skipped{background:#f2f4f7;color:#98a2b3}
+  .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.external{background:#f2f4f7;color:#475467} .st.skipped{background:#f2f4f7;color:#98a2b3} .st.blocked{background:#fdecec;color:var(--bad)} .st.submitting{background:#eef2ff;color:#2d3f99}
   .portal { font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; }
   .portal.seek{background:#fde8f1;color:#c4126d} .portal.linkedin{background:#e6f0fa;color:#0a66c2} .portal.direct{background:#e9f6ec;color:#1d7a35}
   .q { font-size:12px; color:var(--warn); margin-top:4px; }
@@ -293,7 +293,7 @@ function testLogin(p) { api('/api/login/'+p, {}); }
 
 /* ---------- jobs ---------- */
 let JOBS = [];
-const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped'};
+const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped', blocked:'Site paused', submitting:'Sending…'};
 async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); }
 const NEEDS = j => ['needs_input', 'ready_for_review'].includes(j.status);
 function showAttention() { $('#filter').value = 'attention'; renderJobs(); window.scrollTo({top: 0, behavior: 'smooth'}); }
@@ -326,7 +326,7 @@ function renderJobs() {
   document.querySelectorAll('.qa-in').forEach(i => { TYPED[i.dataset.q] = i.value; });
   const f = $('#filter').value, pf = $('#pfilter').value, q = $('#q').value.toLowerCase();
   const match = j => (!pf || j.portal === pf) && (!q || (j.title+' '+j.company).toLowerCase().includes(q));
-  const ORDER = {needs_input:0, ready_for_review:1, error:2, external:2, applying:3, queued:3, new:4, skipped:6};
+  const ORDER = {needs_input:0, ready_for_review:1, error:2, blocked:2, external:2, submitting:3, applying:3, queued:3, new:4, skipped:6};
   const rows = JOBS.filter(j => j.status !== 'applied' && (f === 'attention' ? NEEDS(j) : (!f || j.status === f)) && match(j))
                    .map((j, i) => [j, i]).sort((a, b) => ((ORDER[a[0].status] ?? 4) - (ORDER[b[0].status] ?? 4)) || (a[1] - b[1])).map(x => x[0]);
   const applied = JOBS.filter(j => j.status === 'applied' && match(j));
@@ -342,7 +342,7 @@ function renderJobs() {
     const tag = PNAME(j);
     const easy = j.easy_apply ? ' · <span class="muted">Easy Apply</span>' : '';
     const qlist = (j.unanswered || []);
-    const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|the site says|went through|stuck on|still asked|account created|the company|the job is closed|applies on|this site|this company|creating an account|\w+error)/i.test(q);
+    const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|the site says|went through|stuck on|still asked|account created|the company|the job is closed|the app stopped|sending failed|[\w.-]+ is paused|applies on|this site|this company|creating an account|\w+error)/i.test(q);
     const asks = qlist.filter(isQuestion), notes = qlist.filter(q => !isQuestion(q));
     let qs = notes.length ? `<div class="q">⚠ ${notes.map(esc).join('<br>⚠ ')}</div>` : '';
     if (asks.length && ['needs_input','error'].includes(j.status)) {
@@ -371,7 +371,7 @@ function renderJobs() {
       <td>${esc(j.location)}</td>
       <td><span class="st ${j.status}">${LABEL[j.status] || j.status}</span></td>
       <td><div class="row">
-        ${done || j.status === 'ready_for_review' ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error','external'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
+        ${done || j.status === 'ready_for_review' ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error','external','blocked'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
         ${j.status === 'ready_for_review' ? `<button class="btn primary small" onclick="openReview('${esc(j.id)}')">Review &amp; submit</button>` : ''}
         ${['ready_for_review','needs_input','error','external'].includes(j.status) ? `<button class="btn small" onclick="mark('${esc(j.id)}','applied')">I submitted it</button>` : ''}
         <button class="btn small" onclick="${j.docs_ready ? `openDocs('${esc(j.id)}')` : `writeDocs('${esc(j.id)}')`}">${j.docs_ready ? 'View CV & letter' : 'Write CV & letter'}</button>
