@@ -33,6 +33,26 @@
   th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { font-size:12px; color:var(--muted); font-weight:600; }
   td a { color:var(--brand); text-decoration:none; }
+  @media (max-width: 700px) {
+    header { padding:10px 12px; flex-wrap:wrap; gap:6px 12px; }
+    header .pill { margin-left:0; }
+    nav { padding:0 4px; overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; }
+    nav button { padding:12px 10px; flex:0 0 auto; }
+    main { padding:10px 8px; }
+    .card { padding:12px; border-radius:8px; }
+    .grid { grid-template-columns:1fr; }
+    input, textarea, select { font-size:16px; }          /* stops phones zooming in when you tap a box */
+    .btn { padding:10px 14px; } .btn.small { padding:8px 12px; font-size:13px; }
+    table, tbody, tr, td { display:block; width:100%; }
+    thead, tr > th { display:none; }
+    tr { border-bottom:1px solid var(--line); padding:8px 0; }
+    td { border:0; padding:3px 6px; }
+    td:empty { display:none; }
+    #jobrows td:first-child { display:none; }            /* tick boxes: use the buttons on each job instead */
+    #review > .card, #modal > .card { margin:0 !important; border-radius:0; min-height:100vh; }
+    .qrow { display:block; } .qrow .q { display:block; margin-bottom:4px; }
+    pre { white-space:pre-wrap; word-break:break-all; }
+  }
   .st { font-size:12px; padding:2px 8px; border-radius:999px; white-space:nowrap; }
   .st.new{background:#f2f4f7;color:#475467} .st.queued,.st.applying{background:#eef2ff;color:#2d3f99}
   .st.applied{background:#e7f6ec;color:var(--ok)} .st.ready_for_review{background:#fff4e5;color:var(--warn)}
@@ -62,6 +82,7 @@
   <h1>Job Auto-Apply</h1>
   <span id="busy" class="pill"></span>
   <span id="today" class="pill"></span>
+  <a id="signout" href="/logout" class="pill" style="display:none;color:#fff;margin-left:8px">Sign out</a>
 </header>
 <nav>
   <button data-tab="jobs" class="on">Jobs</button>
@@ -217,6 +238,10 @@
     <p><button class="btn" onclick="loadEnv()">Check</button></p>
     <p class="muted">If a site asks for a verification code or "I'm not a robot", do it in the browser window the bot opens — it waits for you.</p>
   </div>
+  <div class="card" id="phone-card">
+    <h2>Use it on your phone</h2>
+    <div id="phone-info"></div>
+  </div>
   <div class="card">
     <h2>Email <span class="muted" style="font-weight:400">(optional: lets the bot see replies from employers)</span></h2>
     <p>The bot reads <b>only</b> emails about your applications (from SEEK, LinkedIn, application websites, or companies you applied to),
@@ -272,6 +297,8 @@ EMAIL_APP_PASSWORD=the 16 letters</pre>
 
 <script>
 const $ = s => document.querySelector(s);
+const _fetch = window.fetch.bind(window);   // signed out (phone access): back to the sign-in page
+window.fetch = (...a) => _fetch(...a).then(r => { if (r.status === 401) location.href = '/login'; return r; });
 const api = (u, body) => fetch(u, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}).then(r => r.json());
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -402,6 +429,17 @@ async function loadEnv() {
     || '<tr><td colspan="4" class="muted">None yet.</td></tr>';
   $('#env-seek').innerHTML = mark(e.seek); $('#env-linkedin').innerHTML = mark(e.linkedin); $('#env-claude').innerHTML = mark(e.claude);
   $('#env-email').innerHTML = mark(e.email);
+  const ph = await api('/api/phone');
+  $('#phone-info').innerHTML = ph.enabled
+    ? `<p class="ok">✓ Phone access is on. Open one of these on your phone and sign in with your app password:</p>` +
+      ph.addresses.map(a => `<p><code style="font-size:15px">${esc(a.url)}</code> <span class="muted">${esc(a.kind)}</span></p>`).join('') +
+      `<p class="muted">The laptop must be on, awake and running the app. Away from home, use the Tailscale address (see below if there isn't one).</p>`
+    : `<p>Off. To turn it on, add these two lines to your .env file, save, and restart the app (close the black window, run run_jobbot.bat again):</p>
+       <pre style="background:#f6f7f9;padding:8px;border-radius:6px">PHONE_ACCESS=yes
+APP_PASSWORD=a password of 8+ characters (not your SEEK one)</pre>`;
+  $('#phone-info').innerHTML += `<details><summary>Using it away from home (Tailscale, free)</summary><p class="muted">Install Tailscale on the laptop
+    (tailscale.com/download) and on your phone (App Store / Google Play), and sign in to both with the same account. A <b>Tailscale (works anywhere)</b>
+    address then appears above. It's a private, encrypted link between your own devices: the app is never put on the public internet.</p></details>`;
   const ib = await api('/api/inbox');
   $('#inbox-last').textContent = ib.last_check ? 'last checked ' + ib.last_check.replace('T', ' ').slice(0, 16) : '';
   $('#inbox-err').textContent = ib.last_error ? '✗ ' + ib.last_error : '';
@@ -420,6 +458,7 @@ async function checkInbox() {
 /* ---------- jobs ---------- */
 let JOBS = [];
 const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped', blocked:'Site paused', submitting:'Sending…', not_a_fit:'Not a fit'};
+api('/api/phone').then(p => { if (p.enabled) $('#signout').style.display = ''; });
 async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); nagFacts(); loadNews(); }
 async function loadNews() {
   const ib = await api('/api/inbox');

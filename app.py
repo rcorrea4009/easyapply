@@ -1,13 +1,19 @@
 """Job Auto-Apply — local website.  Run:  python app.py   then open http://localhost:5055"""
+import hashlib
+import hmac
 import os
 import re
+import secrets
 import shutil
+import socket
+import time
 import webbrowser
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import Flask, abort, jsonify, render_template, request, send_from_directory
+from flask import (Flask, abort, jsonify, redirect, render_template, render_template_string, request,
+                   send_from_directory, session)
 
 HERE = Path(__file__).resolve().parent
 ENV = HERE / ".env"
@@ -17,13 +23,123 @@ if not ENV.exists():
     else:
         ENV.write_text("SEEK_EMAIL=\nSEEK_PASSWORD=\nSEEK_DOMAIN=au.seek.com\nLINKEDIN_EMAIL=\nLINKEDIN_PASSWORD=\n"
                        "COMPANY_SITES_EMAIL=\nCOMPANY_SITES_PASSWORD=\nANTHROPIC_API_KEY=\n"
-                       "EMAIL_ADDRESS=\nEMAIL_APP_PASSWORD=\nEMAIL_IMAP_HOST=\n", encoding="utf-8")
+                       "EMAIL_ADDRESS=\nEMAIL_APP_PASSWORD=\nEMAIL_IMAP_HOST=\n"
+                       "PHONE_ACCESS=no\nAPP_PASSWORD=\n", encoding="utf-8")
 load_dotenv(ENV, override=True)
 
 from bot import store, tailor  # noqa: E402
 from bot.worker import get_worker  # noqa: E402
 
 app = Flask(__name__)
+
+# ── using the app from your phone ─────────────────────────────
+# PHONE_ACCESS=yes in .env makes the app reachable from other devices (your phone on the same Wi-Fi, or
+# anywhere through Tailscale). Then APP_PASSWORD (8+ characters) is required on every device, the laptop too.
+PHONE_ACCESS = os.getenv("PHONE_ACCESS", "").strip().lower() in ("1", "yes", "true", "on")
+APP_PASSWORD = os.getenv("APP_PASSWORD", "").strip()
+if PHONE_ACCESS and len(APP_PASSWORD) < 8:
+    print("\n⚠ PHONE_ACCESS is on but APP_PASSWORD in .env is missing or shorter than 8 characters.\n"
+          "  The app stays on this computer only until you set a password.\n")
+    PHONE_ACCESS = False
+LOGIN_REQUIRED = PHONE_ACCESS
+
+
+def _secret_key():
+    f = store.DATA / "secret_key"
+    if not f.exists():
+        f.write_text(secrets.token_hex(32), encoding="utf-8")
+    return f.read_text(encoding="utf-8").strip()
+
+
+app.secret_key = _secret_key()
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
+                  PERMANENT_SESSION_LIFETIME=timedelta(days=30))
+_PW_TAG = hashlib.sha256(("jobbot|" + APP_PASSWORD).encode()).hexdigest()[:16]   # changing the password signs everyone out
+_FAILS = {}   # ip -> [times of wrong passwords]
+
+LOGIN_PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Auto-Apply — sign in</title><style>
+body{margin:0;font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f4f6fb;color:#1b2333;display:grid;place-items:center;min-height:100vh;padding:0 4vw;box-sizing:border-box}
+form{box-sizing:border-box;background:#fff;border:1px solid #e4e7ee;border-radius:12px;padding:24px;width:min(92vw,360px);max-width:100%}
+h1{font-size:20px;margin:0 0 16px} input{width:100%;box-sizing:border-box;padding:12px;font:inherit;border:1px solid #e4e7ee;border-radius:8px}
+button{margin-top:12px;width:100%;padding:12px;border:0;border-radius:8px;background:#2f5bea;color:#fff;font:inherit;font-weight:600}
+.err{color:#c0262d;margin:10px 0 0}</style></head><body>
+<form method="post"><h1>Job Auto-Apply</h1>
+<input type="password" name="password" placeholder="App password" autocomplete="current-password" autofocus required>
+<button>Sign in</button>{% if err %}<p class="err">{{ err }}</p>{% endif %}</form></body></html>"""
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login_page():
+    if not LOGIN_REQUIRED:
+        return redirect("/")
+    err = ""
+    if request.method == "POST":
+        ip = request.remote_addr or "?"
+        now = time.time()
+        recent = [t for t in _FAILS.get(ip, []) if now - t < 900]
+        if len(recent) >= 5:
+            err = "Too many wrong passwords. Wait 15 minutes."
+        elif hmac.compare_digest((request.form.get("password") or "").encode(), APP_PASSWORD.encode()):
+            _FAILS.pop(ip, None)
+            session.clear()
+            session.permanent = True
+            session["ok"] = _PW_TAG
+            return redirect("/")
+        else:
+            recent.append(now)
+            err = "Wrong password."
+        _FAILS[ip] = recent
+    return render_template_string(LOGIN_PAGE, err=err), (429 if err.startswith("Too many") else 200)
+
+
+@app.get("/logout")
+def logout():
+    session.clear()
+    return redirect("/login")
+
+
+@app.before_request
+def require_login():
+    if not LOGIN_REQUIRED or request.endpoint in ("login_page", "logout"):
+        return None
+    if session.get("ok") == _PW_TAG:
+        return None
+    if request.path.startswith(("/api/", "/files/")):
+        return jsonify(error="signed out"), 401
+    return redirect("/login")
+
+
+def phone_addresses(port):
+    """Addresses your phone can open: this computer on your Wi-Fi, and on Tailscale (100.x) if it's installed."""
+    ips = set()
+    try:
+        s_ = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s_.connect(("10.255.255.255", 1))   # no packet is sent; it just picks the Wi-Fi/LAN address
+        ips.add(s_.getsockname()[0])
+        s_.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    out = []
+    for ip in sorted(ips):
+        if ip.startswith("127."):
+            continue
+        a, b = (int(x) for x in ip.split(".")[:2])
+        kind = "Tailscale (works anywhere)" if a == 100 and 64 <= b <= 127 else "same Wi-Fi only"
+        out.append({"url": f"http://{ip}:{port}", "kind": kind})
+    return out
+
+
+@app.get("/api/phone")
+def phone_info():
+    port = int(os.getenv("PORT", "5055"))
+    return jsonify(enabled=PHONE_ACCESS, addresses=phone_addresses(port) if PHONE_ACCESS else [],
+                   password_set=len(APP_PASSWORD) >= 8)
 
 
 @app.get("/")
@@ -295,6 +411,11 @@ def status():
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "5055"))
+    if PHONE_ACCESS:
+        print("\n📱 Phone access is ON (password required). On your phone open:")
+        for a in phone_addresses(port):
+            print(f"     {a['url']}    ({a['kind']})")
+        print("   If Windows asks whether to allow Python on networks, allow Private networks only.\n")
     if os.getenv("NO_BROWSER") != "1":
         webbrowser.open(f"http://localhost:{port}")
-    app.run(host="127.0.0.1", port=port, threaded=True)
+    app.run(host="0.0.0.0" if PHONE_ACCESS else "127.0.0.1", port=port, threaded=True)
