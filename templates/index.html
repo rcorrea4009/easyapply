@@ -430,19 +430,24 @@ async function loadEnv() {
   $('#env-seek').innerHTML = mark(e.seek); $('#env-linkedin').innerHTML = mark(e.linkedin); $('#env-claude').innerHTML = mark(e.claude);
   $('#env-email').innerHTML = mark(e.email);
   const ph = await api('/api/phone');
+  const anywhere = ph.anywhere
+    ? `<p class="ok">✓ Your link that works anywhere, on any network. Save it on your phone:</p>
+       <p><a href="${esc(ph.anywhere)}" style="font-size:16px;word-break:break-all">${esc(ph.anywhere)}</a></p>` +
+      (ph.strong_password ? '' : `<p class="bad">⚠ Your APP_PASSWORD is short. This link is on the internet: use 12+ characters.</p>`) +
+      `<p class="muted">On your home Wi-Fi you can also use:</p>`
+    : ph.enabled ? `<p class="muted">For a link that works on any network (4G/5G, anywhere), double-click
+       <b>setup_anywhere_link.bat</b> in the easyapply folder on the laptop.</p>` : '';
   $('#phone-info').innerHTML = ph.enabled
-    ? `<p class="ok">✓ Phone access is on. Open one of these on your phone and sign in with your app password:</p>` +
+    ? anywhere + (ph.anywhere ? '' : `<p class="ok">✓ Phone access is on. On the same Wi-Fi, open this on your phone and sign in:</p>`) +
       ph.addresses.map(a => `<p><code style="font-size:15px">${esc(a.url)}</code> <span class="muted">${esc(a.kind)}</span></p>`).join('') +
-      `<p class="muted">The laptop must be on, awake and running the app. Away from home, use the Tailscale address (see below if there isn't one).</p>`
+      `<p class="muted">The laptop must be on and awake with the app running.</p>`
     : `<p>Off. To turn it on, add these two lines to your .env file, save, and restart the app (close the black window, run run_jobbot.bat again):</p>
        <pre style="background:#f6f7f9;padding:8px;border-radius:6px">PHONE_ACCESS=yes
 APP_PASSWORD=a password of 8+ characters (not your SEEK one)</pre>`;
   $('#phone-info').innerHTML += ph.autostart
     ? `<p class="ok">✓ Starts by itself when you log in to the laptop, and restarts if it stops.</p>`
     : `<p class="muted">Want it running without opening anything? On the laptop, double-click <b>install_autostart.bat</b> in the easyapply folder.</p>`;
-  $('#phone-info').innerHTML += `<details><summary>Using it away from home (Tailscale, free)</summary><p class="muted">Install Tailscale on the laptop
-    (tailscale.com/download) and on your phone (App Store / Google Play), and sign in to both with the same account. A <b>Tailscale (works anywhere)</b>
-    address then appears above. It's a private, encrypted link between your own devices: the app is never put on the public internet.</p></details>`;
+
   const ib = await api('/api/inbox');
   $('#inbox-last').textContent = ib.last_check ? 'last checked ' + ib.last_check.replace('T', ' ').slice(0, 16) : '';
   $('#inbox-err').textContent = ib.last_error ? '✗ ' + ib.last_error : '';

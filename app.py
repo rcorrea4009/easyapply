@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import socket
+import subprocess
 import time
 import webbrowser
 from datetime import date, timedelta
@@ -75,10 +76,10 @@ def login_page():
         return redirect("/")
     err = ""
     if request.method == "POST":
-        ip = request.remote_addr or "?"
+        ip = _client_ip()
         now = time.time()
         recent = [t for t in _FAILS.get(ip, []) if now - t < 900]
-        if len(recent) >= 5:
+        if len(recent) >= 8:
             err = "Too many wrong passwords. Wait 15 minutes."
         elif hmac.compare_digest((request.form.get("password") or "").encode(), APP_PASSWORD.encode()):
             _FAILS.pop(ip, None)
@@ -88,9 +89,20 @@ def login_page():
             return redirect("/")
         else:
             recent.append(now)
+            time.sleep(1)   # slows down anyone guessing
             err = "Wrong password."
         _FAILS[ip] = recent
     return render_template_string(LOGIN_PAGE, err=err), (429 if err.startswith("Too many") else 200)
+
+
+def _client_ip():
+    """The visitor's address. Through the anywhere-link (Tailscale Funnel) every request arrives from this
+    computer itself, so use the address Tailscale forwards; nobody outside can fake a local connection."""
+    ip = request.remote_addr or "?"
+    fwd = request.headers.get("X-Forwarded-For", "")
+    if ip in ("127.0.0.1", "::1") and fwd:
+        return fwd.split(",")[0].strip()
+    return ip
 
 
 @app.get("/logout")
@@ -99,15 +111,57 @@ def logout():
     return redirect("/login")
 
 
+def _via_link():
+    """True for requests that came in through the anywhere-link rather than from this computer or the Wi-Fi."""
+    host = (request.host or "").split(":")[0].lower()
+    return bool(request.headers.get("X-Forwarded-For") or request.headers.get("Tailscale-Funnel-Request")
+                or host.endswith(".ts.net"))
+
+
 @app.before_request
 def require_login():
-    if not LOGIN_REQUIRED or request.endpoint in ("login_page", "logout"):
+    if not LOGIN_REQUIRED:
+        # no password set: never let anyone in through the anywhere-link
+        if _via_link():
+            return "Phone access is off. Set PHONE_ACCESS=yes and APP_PASSWORD in .env on the laptop.", 403
+        return None
+    if request.endpoint in ("login_page", "logout"):
         return None
     if session.get("ok") == _PW_TAG:
         return None
     if request.path.startswith(("/api/", "/files/")):
         return jsonify(error="signed out"), 401
     return redirect("/login")
+
+
+_LINK = {"t": 0, "url": ""}
+
+
+def _tailscale():
+    exe = shutil.which("tailscale")
+    if not exe:
+        win = Path(os.getenv("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
+        exe = str(win) if win.exists() else None
+    return exe
+
+
+def anywhere_link(port):
+    """The https link from setup_anywhere_link.bat (Tailscale Funnel), if it's on and points at this app."""
+    if time.time() - _LINK["t"] < 30:
+        return _LINK["url"]
+    url = ""
+    exe = _tailscale()
+    if exe:
+        try:
+            out = subprocess.run([exe, "funnel", "status"], capture_output=True, text=True, timeout=5,
+                                 creationflags=0x08000000 if os.name == "nt" else 0).stdout
+            if f":{port}" in out:
+                m = re.search(r"(https://\S+?)/?\s+\(Funnel on\)", out)
+                url = m.group(1) if m else ""
+        except (OSError, subprocess.SubprocessError):
+            pass
+    _LINK.update(t=time.time(), url=url)
+    return url
 
 
 def phone_addresses(port):
@@ -139,7 +193,8 @@ def phone_addresses(port):
 def phone_info():
     port = int(os.getenv("PORT", "5055"))
     return jsonify(enabled=PHONE_ACCESS, addresses=phone_addresses(port) if PHONE_ACCESS else [],
-                   password_set=len(APP_PASSWORD) >= 8, autostart=_autostart_on())
+                   password_set=len(APP_PASSWORD) >= 8, strong_password=len(APP_PASSWORD) >= 12,
+                   anywhere=anywhere_link(port) if PHONE_ACCESS else "", autostart=_autostart_on())
 
 
 def _autostart_on():
@@ -419,6 +474,8 @@ if __name__ == "__main__":
     port = int(os.getenv("PORT", "5055"))
     if PHONE_ACCESS:
         print("\n📱 Phone access is ON (password required). On your phone open:")
+        if anywhere_link(port):
+            print(f"     {anywhere_link(port)}    (works anywhere, any network)")
         for a in phone_addresses(port):
             print(f"     {a['url']}    ({a['kind']})")
         print("   If Windows asks whether to allow Python on networks, allow Private networks only.\n")

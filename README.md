@@ -46,10 +46,14 @@ Paste a link to any job ad or application page (a company careers site, Workday,
 2. If Windows asks whether Python may use networks, tick **Private** only (not Public).
 3. The black window (and the Accounts tab) shows the address to open on your phone, e.g. `http://192.168.1.20:5055`. Sign in with the app password.
 
-- **Same Wi-Fi:** that address works on your home Wi-Fi only.
-- **Away from home:** install Tailscale (free) on the laptop and the phone, signed in to the same account. A "Tailscale (works anywhere)" address appears. It's a private, encrypted link between your own devices, so the app is never on the public internet. Don't port-forward the app on your router.
+- **Same Wi-Fi:** the `http://192.168…` address works on your home Wi-Fi only.
+- **Any network (4G/5G, work, anywhere):** double-click **setup_anywhere_link.bat**. It walks you through installing
+  Tailscale on the laptop (free; nothing to install on the phone) and turns on Tailscale Funnel, which gives a fixed
+  `https://<your-laptop>.<name>.ts.net` link. Anyone with the link reaches the sign-in page, so it needs an
+  `APP_PASSWORD` of 12+ characters. To switch it off: **remove_anywhere_link.bat**. If the password is ever removed,
+  the app refuses everything that comes in through the link.
 - The laptop has to stay on, awake and running the app (Settings → Power → Sleep: Never while plugged in).
-- 5 wrong passwords lock sign-in for 15 minutes. Changing `APP_PASSWORD` signs out every device.
+- 8 wrong passwords from one place lock sign-in there for 15 minutes. Changing `APP_PASSWORD` signs out every device.
 
 ## Keep it running by itself
 
