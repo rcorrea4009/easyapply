@@ -39,3 +39,23 @@ This needs `ANTHROPIC_API_KEY` in `.env` (from console.anthropic.com). Each job 
 
 ## Apply to any job link
 Paste a link to any job ad or application page (a company careers site, Workday, Greenhouse, Lever, PageUp, …) into the box on the Jobs tab and press **Apply to this link**. No SEEK/LinkedIn sign-in is needed: the bot opens the page, clicks Apply (on Workday: *Apply Manually*), signs in or creates an account with your SEEK email/password (or COMPANY_SITES_* in .env), fills the form, uploads your CV and stops for you to review and submit.
+
+## Use it from your phone
+
+1. In `.env` set `PHONE_ACCESS=yes` and `APP_PASSWORD=` a password of 8+ characters (not your SEEK one). Save, then restart the app.
+2. If Windows asks whether Python may use networks, tick **Private** only (not Public).
+3. The black window (and the Accounts tab) shows the address to open on your phone, e.g. `http://192.168.1.20:5055`. Sign in with the app password.
+
+- **Same Wi-Fi:** that address works on your home Wi-Fi only.
+- **Away from home:** install Tailscale (free) on the laptop and the phone, signed in to the same account. A "Tailscale (works anywhere)" address appears. It's a private, encrypted link between your own devices, so the app is never on the public internet. Don't port-forward the app on your router.
+- The laptop has to stay on, awake and running the app (Settings → Power → Sleep: Never while plugged in).
+- 5 wrong passwords lock sign-in for 15 minutes. Changing `APP_PASSWORD` signs out every device.
+
+## The agents (see docs/multi-agent-design.md)
+- **Orchestrator**: retries temporary errors, pauses a site for 24 h after 3 failures or a robot check, never sends an application twice, logs everything to data/events.jsonl.
+- **Screener**: skips clear mismatches (shown as “Not a fit” with an Apply anyway button), asks when a hard requirement depends on a fact it doesn't know.
+- **Writing Critic**: every employer, title, date, qualification and number in a tailored CV must be in your real CV; otherwise your standard CV is used.
+- **Verifier**: reads the filled form back before sending; auto-submits only when every check passes and you've approved 2 applications on that site.
+- **Autopilot** (Search & location tab): searches and applies at set times with 2–6 minute gaps; switches itself off if too much fails.
+- **Inbox** (Accounts tab → Email, optional): reads application emails read-only, marks jobs confirmed / declined / interview, opens account-confirmation links, and learns from declines.
+- **Learner** (Stats tab): remembers what worked on each site, saves pages where applications stopped and re-tests them offline, suggests answers and writing rules for you to approve.

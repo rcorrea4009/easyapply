@@ -33,10 +33,30 @@
   th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { font-size:12px; color:var(--muted); font-weight:600; }
   td a { color:var(--brand); text-decoration:none; }
+  @media (max-width: 700px) {
+    header { padding:10px 12px; flex-wrap:wrap; gap:6px 12px; }
+    header .pill { margin-left:0; }
+    nav { padding:0 4px; overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; }
+    nav button { padding:12px 10px; flex:0 0 auto; }
+    main { padding:10px 8px; }
+    .card { padding:12px; border-radius:8px; }
+    .grid { grid-template-columns:1fr; }
+    input, textarea, select { font-size:16px; }          /* stops phones zooming in when you tap a box */
+    .btn { padding:10px 14px; } .btn.small { padding:8px 12px; font-size:13px; }
+    table, tbody, tr, td { display:block; width:100%; }
+    thead, tr > th { display:none; }
+    tr { border-bottom:1px solid var(--line); padding:8px 0; }
+    td { border:0; padding:3px 6px; }
+    td:empty { display:none; }
+    #jobrows td:first-child { display:none; }            /* tick boxes: use the buttons on each job instead */
+    #review > .card, #modal > .card { margin:0 !important; border-radius:0; min-height:100vh; }
+    .qrow { display:block; } .qrow .q { display:block; margin-bottom:4px; }
+    pre { white-space:pre-wrap; word-break:break-all; }
+  }
   .st { font-size:12px; padding:2px 8px; border-radius:999px; white-space:nowrap; }
   .st.new{background:#f2f4f7;color:#475467} .st.queued,.st.applying{background:#eef2ff;color:#2d3f99}
   .st.applied{background:#e7f6ec;color:var(--ok)} .st.ready_for_review{background:#fff4e5;color:var(--warn)}
-  .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.external{background:#f2f4f7;color:#475467} .st.skipped{background:#f2f4f7;color:#98a2b3}
+  .st.needs_input{background:#fff4e5;color:var(--warn)} .st.error{background:#fdecec;color:var(--bad)} .st.external{background:#f2f4f7;color:#475467} .st.skipped{background:#f2f4f7;color:#98a2b3} .st.blocked{background:#fdecec;color:var(--bad)} .st.submitting{background:#eef2ff;color:#2d3f99} .st.not_a_fit{background:#f2f4f7;color:#667085} .fit{font-size:11px;padding:1px 6px;border-radius:4px;background:#f2f4f7;color:#475467;margin-left:4px}
   .portal { font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; }
   .portal.seek{background:#fde8f1;color:#c4126d} .portal.linkedin{background:#e6f0fa;color:#0a66c2} .portal.direct{background:#e9f6ec;color:#1d7a35}
   .q { font-size:12px; color:var(--warn); margin-top:4px; }
@@ -62,10 +82,12 @@
   <h1>Job Auto-Apply</h1>
   <span id="busy" class="pill"></span>
   <span id="today" class="pill"></span>
+  <a id="signout" href="/logout" class="pill" style="display:none;color:#fff;margin-left:8px">Sign out</a>
 </header>
 <nav>
   <button data-tab="jobs" class="on">Jobs</button>
   <button data-tab="profile">My details</button>
+  <button data-tab="stats">Stats</button>
   <button data-tab="settings">Search &amp; location</button>
   <button data-tab="accounts">Accounts</button>
 </nav>
@@ -94,6 +116,8 @@
       <button class="btn primary" onclick="addLink()">Apply to this link</button>
     </div>
     <p class="muted" id="hint"></p>
+    <p id="facts-nag" style="display:none;margin:4px 0" class="muted"></p>
+    <div id="news" style="display:none;background:#e7f6ec;border:1px solid #b7e1c3;border-radius:8px;padding:10px;margin-top:8px"></div>
     <div id="attention" onclick="showAttention()" style="display:none"></div>
   </div>
   <div class="card" style="padding:0">
@@ -113,10 +137,22 @@
   <div class="card"><h2>Bot activity</h2><div id="log"></div></div>
 </section>
 
+<!-- STATS -->
+<section id="stats" class="tab">
+  <div class="card"><h2>Last 30 days</h2><div class="grid" id="st-tiles"></div></div>
+  <div class="card"><h2>Improvements <span class="muted" style="font-weight:400">(the bot suggests; nothing changes until you say yes)</span></h2>
+    <div id="imp"></div></div>
+  <div class="card"><h2>Problems by site</h2><div id="st-sites"></div></div>
+  <div class="card"><h2>Interviews by fit score</h2><p class="muted">Filled in from your emails (Accounts tab → Email). Shows whether the Screener's fit score predicts interviews.</p><div id="st-fit"></div></div>
+</section>
+
 <!-- PROFILE -->
 <section id="profile" class="tab">
   <div class="card"><h2>About you</h2><div class="grid" id="pf-basic"></div></div>
   <div class="card"><h2>Standard answers</h2><div class="grid" id="pf-answers"></div></div>
+  <div class="card" id="facts-card"><h2>Facts about you <span class="muted" style="font-weight:400">(answer once: the bot never guesses these)</span></h2>
+    <p class="muted">Application forms ask these all the time. Left on “Ask me”, the bot stops and asks you on that job instead of guessing. Identity questions are only ever answered with what you choose here.</p>
+    <div class="grid" id="pf-facts"></div></div>
   <div class="card">
     <h2>Standard cover letter (backup)</h2>
     <p class="muted">Used only when a tailored letter can't be written. You can use {job_title}, {company}, {first_name}, {last_name} — they're replaced for each job.</p>
@@ -162,7 +198,22 @@
     <div class="switch"><input type="checkbox" id="tailor_docs"><label for="tailor_docs" style="margin:0;color:var(--ink)"><b>Write a new CV and cover letter for every job</b> (uses Claude — needs ANTHROPIC_API_KEY in .env)</label></div>
     <p class="muted">Before applying, the bot reads the job ad and rewrites your CV and letter to match it, using only facts from your real CV, in plain, natural language.</p>
     <div class="switch"><input type="checkbox" id="auto_submit"><label for="auto_submit" style="margin:0;color:var(--ink)"><b>Submit automatically</b></label></div>
-    <p class="muted">Off = the bot fills everything (on SEEK, LinkedIn and company websites) and stops on the final page. You'll see a <b>Review &amp; submit</b> button on the Jobs tab with a picture of the filled-in form; press Submit there. On = it sends applications straight away.</p>
+    <p class="muted">Off = the bot fills everything (on SEEK, LinkedIn and company websites) and stops on the final page. You'll see a <b>Review &amp; submit</b> button on the Jobs tab with a picture of the filled-in form; press Submit there. On = the <b>Verifier</b> checks each filled form first (right job, every answer reads back correctly, CV attached, no marketing boxes ticked, Claude finds nothing odd) and sends it only if all checks pass. On a site the bot hasn't used before, the first 2 applications always wait for you.</p>
+    <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+    <div class="switch"><input type="checkbox" id="screen_jobs"><label for="screen_jobs" style="margin:0;color:var(--ink)"><b>Screen jobs before applying</b></label></div>
+    <p class="muted">Claude reads each ad with your facts and CV and skips only clear mismatches (a clearance or citizenship you don't have, a different profession). Borderline jobs are still applied to. Skipped ones stay on the list as “Not a fit” with the reason and an <b>Apply anyway</b> button.</p>
+    <div class="grid">
+      <div><label>Minimum salary per year (optional)</label><input id="min_salary" placeholder="e.g. 65000"></div>
+      <div><label>Deal-breakers (comma separated, optional)</label><input id="dealbreakers" placeholder="e.g. commission only, night shift"></div>
+    </div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+    <div class="switch"><input type="checkbox" id="autopilot"><label for="autopilot" style="margin:0;color:var(--ink)"><b>Autopilot</b>: find jobs and apply by itself at set times</label></div>
+    <p class="muted">At each time below, the bot searches, then applies to new jobs one by one with 2–6 minute gaps, never during quiet hours and never past your daily limit. Only Verifier-approved applications are sent; the rest wait on the Jobs tab. If more than half of the last 10 attempts fail, Autopilot switches itself off and tells you why.</p>
+    <div class="grid">
+      <div><label>Run at (24-hour times, comma separated)</label><input id="autopilot_times" placeholder="09:00, 14:00"></div>
+      <div><label>Quiet hours (no applying)</label><input id="quiet_hours" placeholder="23-7"></div>
+    </div>
+    <div class="row" style="margin-top:8px"><button class="btn small" onclick="runAutopilot()">Run Autopilot now</button> <span class="muted" id="ap-note"></span></div>
     <div class="grid" style="margin-top:8px">
       <div><label>Max applications per day</label><input id="max_per_day" type="number" min="1"></div>
       <div><label>Result pages per search</label><input id="pages_per_search" type="number" min="1" max="10"></div>
@@ -187,6 +238,27 @@
     <p><button class="btn" onclick="loadEnv()">Check</button></p>
     <p class="muted">If a site asks for a verification code or "I'm not a robot", do it in the browser window the bot opens — it waits for you.</p>
   </div>
+  <div class="card" id="phone-card">
+    <h2>Use it on your phone</h2>
+    <div id="phone-info"></div>
+  </div>
+  <div class="card">
+    <h2>Email <span class="muted" style="font-weight:400">(optional: lets the bot see replies from employers)</span></h2>
+    <p>The bot reads <b>only</b> emails about your applications (from SEEK, LinkedIn, application websites, or companies you applied to),
+      in read-only mode: nothing is marked read, moved, deleted or sent. Every 2 hours it updates your jobs: confirmed, declined, interview.
+      For a decline it works out what your CV should push harder next time (only things your CV really shows) and notes skill gaps for you.
+      Account-confirmation emails from a careers site are clicked for you, only when the link is on that job's own website.</p>
+    <p><b>Gmail setup (2 minutes):</b> turn on 2-Step Verification for your Google account, then open <b>myaccount.google.com/apppasswords</b>,
+      create an app password called “Job bot” and copy the 16 letters. Then add these lines to your .env file and save:</p>
+    <pre style="background:#f6f7f9;padding:8px;border-radius:6px">EMAIL_ADDRESS=your Gmail address
+EMAIL_APP_PASSWORD=the 16 letters</pre>
+    <p class="muted">Not Gmail? Outlook, Yahoo and iCloud are worked out from your address; for others add EMAIL_IMAP_HOST=imap.yourprovider.com.
+      Email bodies are sent to Claude (with your own API key) only to sort them; nothing else is shared.</p>
+    <table style="max-width:620px"><tr><td>Email</td><td id="env-email"></td><td id="inbox-last" class="muted"></td>
+      <td><button class="btn small" onclick="checkInbox()">Check email now</button></td></tr></table>
+    <p id="inbox-err" class="bad"></p>
+    <table><thead><tr><th>Email</th><th>Sorted as</th><th>Job</th></tr></thead><tbody id="inbox-rows"></tbody></table>
+  </div>
   <div class="card">
     <h2>Company websites the bot has accounts on</h2>
     <p class="muted">When a company's careers site needs an account, the bot signs in or creates one with your SEEK email and password
@@ -204,6 +276,7 @@
       <button class="btn primary" onclick="submitApp()">Submit application</button>
       <button class="btn" id="r-docs">View CV &amp; letter</button>
     </div>
+    <div id="r-checks" style="margin-bottom:10px"></div>
     <img id="r-img" style="width:100%;border:1px solid var(--line);border-radius:8px" alt="Filled-in application">
   </div>
 </div>
@@ -224,24 +297,44 @@
 
 <script>
 const $ = s => document.querySelector(s);
+const _fetch = window.fetch.bind(window);   // signed out (phone access): back to the sign-in page
+window.fetch = (...a) => _fetch(...a).then(r => { if (r.status === 401) location.href = '/login'; return r; });
 const api = (u, body) => fetch(u, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}).then(r => r.json());
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === b.dataset.tab));
+  if (b.dataset.tab === 'stats') loadStats();
 });
 
 /* ---------- profile ---------- */
 const BASIC = [['first_name','First name'],['last_name','Last name'],['email','Email'],['phone','Phone'],['city','City / suburb'],['postcode','Postcode'],['country','Country'],['linkedin_url','LinkedIn profile URL'],['website','Website / portfolio'],['headline','Current / target job title'],['resume_path','Resume file (full path, e.g. C:\\Users\\me\\Documents\\Resume.pdf)']];
 const ANS = [['years_experience','Years of experience'],['salary_expectation','Salary expectation (e.g. 85000)'],['notice_period','Notice period / start'],['work_rights','Right to work here? (Yes/No)'],['requires_sponsorship','Need visa sponsorship? (Yes/No)'],['drivers_licence','Driver licence? (Yes/No)'],['willing_to_relocate','Willing to relocate? (Yes/No)']];
+const ASK = ['', '— Ask me —'];
+const FACTS = [
+  ['citizenship', 'Citizenship / residency', ['Australian citizen', 'New Zealand citizen', 'Permanent resident', 'Temporary visa holder']],
+  ['security_clearance', 'Security clearance', ['None', 'Baseline', 'NV1', 'NV2', 'PV']],
+  ['wwcc', 'Working With Children Check', ['Yes', 'No']],
+  ['previous_employers', 'Companies you have worked for (comma separated)', null],
+  ['highest_education', 'Highest qualification (e.g. Bachelor of IT)', null],
+  ['criminal_record', 'Any criminal convictions?', ['No', 'Yes']],
+  ['gender', 'Gender (if a form asks)', ['Female', 'Male', 'Non-binary', 'Prefer not to say']],
+  ['indigenous', 'Aboriginal / Torres Strait Islander (if asked)', ['No', 'Yes', 'Prefer not to say']],
+  ['disability', 'Disability (if asked)', ['No', 'Yes', 'Prefer not to say']],
+];
+function factField([k, l, opts]) {
+  return opts ? `<div><label for="${k}">${esc(l)}</label><select id="${k}"><option value="">${ASK[1]}</option>${opts.map(o => `<option>${esc(o)}</option>`).join('')}</select></div>`
+              : field(k, l);
+}
 let PROFILE = {};
 function field(k, l) { return `<div><label for="${k}">${esc(l)}</label><input id="${k}"></div>`; }
 async function loadProfile() {
   PROFILE = await api('/api/profile');
   $('#pf-basic').innerHTML = BASIC.map(([k,l]) => field(k,l)).join('');
   $('#pf-answers').innerHTML = ANS.map(([k,l]) => field(k,l)).join('');
-  [...BASIC, ...ANS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => $('#'+k).value = PROFILE[k] || '');
+  $('#pf-facts').innerHTML = FACTS.map(factField).join('');
+  [...BASIC, ...ANS, ...FACTS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => $('#'+k).value = PROFILE[k] || '');
   $('#qa').innerHTML = ''; (PROFILE.custom_answers || []).forEach(x => addQA(x.match, x.answer));
 }
 function addQA(m='', a='') {
@@ -251,7 +344,7 @@ function addQA(m='', a='') {
 }
 async function saveProfile() {
   const p = {};
-  [...BASIC, ...ANS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => p[k] = $('#'+k).value.trim());
+  [...BASIC, ...ANS, ...FACTS, ['cover_letter'], ['summary'], ['master_cv_text']].forEach(([k]) => p[k] = $('#'+k).value.trim());
   p.custom_answers = [...document.querySelectorAll('#qa .qa')].map(d => ({match:d.children[0].value.trim(), answer:d.children[1].value.trim()})).filter(x => x.match);
   PROFILE = await api('/api/profile', p);
   $('#pf-saved').textContent = 'Saved ✓'; setTimeout(() => $('#pf-saved').textContent = '', 2000);
@@ -263,7 +356,7 @@ async function loadSettings() {
   SETTINGS = await api('/api/settings');
   $('#keywords').value = SETTINGS.keywords;
   $('#p_seek').checked = SETTINGS.portals.seek; $('#p_linkedin').checked = SETTINGS.portals.linkedin;
-  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit; $('#tailor_docs').checked = SETTINGS.tailor_docs; $('#background').checked = SETTINGS.background;
+  $('#easy_apply_only').checked = SETTINGS.easy_apply_only; $('#auto_submit').checked = SETTINGS.auto_submit; $('#tailor_docs').checked = SETTINGS.tailor_docs; $('#background').checked = SETTINGS.background; $('#autopilot').checked = SETTINGS.autopilot; $('#screen_jobs').checked = SETTINGS.screen_jobs !== false; $('#min_salary').value = SETTINGS.min_salary || ''; $('#dealbreakers').value = SETTINGS.dealbreakers || ''; $('#autopilot_times').value = SETTINGS.autopilot_times || ''; $('#quiet_hours').value = SETTINGS.quiet_hours || '';
   $('#max_per_day').value = SETTINGS.max_per_day; $('#pages_per_search').value = SETTINGS.pages_per_search;
   renderLocs();
 }
@@ -274,8 +367,56 @@ function addLoc() { const v = $('#newloc').value.trim(); if (v) { SETTINGS.locat
 async function saveSettings() {
   SETTINGS = await api('/api/settings', { keywords: $('#keywords').value.trim(), locations: SETTINGS.locations,
     portals: {seek: $('#p_seek').checked, linkedin: $('#p_linkedin').checked}, easy_apply_only: $('#easy_apply_only').checked,
-    auto_submit: $('#auto_submit').checked, tailor_docs: $('#tailor_docs').checked, background: $('#background').checked, max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
+    auto_submit: $('#auto_submit').checked, tailor_docs: $('#tailor_docs').checked, background: $('#background').checked, autopilot: $('#autopilot').checked, screen_jobs: $('#screen_jobs').checked, min_salary: $('#min_salary').value.trim(), dealbreakers: $('#dealbreakers').value.trim(), autopilot_times: $('#autopilot_times').value.trim(), quiet_hours: $('#quiet_hours').value.trim() || '23-7', max_per_day: +$('#max_per_day').value || 25, pages_per_search: +$('#pages_per_search').value || 2 });
   $('#st-saved').textContent = 'Saved ✓'; setTimeout(() => $('#st-saved').textContent = '', 2000);
+}
+
+async function applyAnyway(id) { await api('/api/jobs/' + encodeURIComponent(id) + '/apply_anyway', {}); loadJobs(); }
+/* ---------- stats & learner ---------- */
+const CLASS = {transient:'Temporary network problem', site_changed:'Page the bot didn\'t understand', data_gap:'Question only you can answer',
+  auth:'Sign-in / account', blocked:'Robot check or blocked', closed:'Job closed', bug:'Bug in the bot', ai_unavailable:'Claude unavailable'};
+const tile = (n, l) => `<div class="card" style="margin:0;padding:12px"><div style="font-size:22px;font-weight:700">${n ?? '–'}</div><div class="muted">${esc(l)}</div></div>`;
+async function loadStats() {
+  const [s, L] = await Promise.all([api('/api/stats'), api('/api/learner')]);
+  $('#st-tiles').innerHTML = [
+    tile(s.sent, 'applications sent'), tile(s.zero_touch_rate == null ? '–' : s.zero_touch_rate + '%', 'sent with no help from you'),
+    tile(s.jobs_that_asked, 'jobs that needed your answer'), tile(s.verifier_holds, 'held by the Verifier'),
+    tile(s.screened_out, 'screened out as not a fit'), tile((s.outcomes || {}).interview || 0, 'interview invites'),
+    tile((s.outcomes || {}).declined || 0, 'declined'), tile(s.playbook_sites, 'sites with a learned route')].join('');
+  $('#st-sites').innerHTML = s.failures_by_site.length ? `<table><tr><th>Site</th><th>Problem</th><th>Times</th></tr>${s.failures_by_site.map(f =>
+      `<tr><td>${esc(f.site)}</td><td>${esc(CLASS[f['class']] || f['class'])}</td><td>${f.count}</td></tr>`).join('')}</table>` : '<p class="muted">No problems recorded.</p>';
+  const fb = Object.entries(s.by_fit || {});
+  $('#st-fit').innerHTML = fb.length ? `<table><tr><th>Fit</th><th>Applied (with an outcome)</th><th>Interviews</th><th>Declined</th></tr>${fb.map(([b, v]) =>
+      `<tr><td>${esc(b)}</td><td>${v.applied}</td><td>${v.interview}</td><td>${v.declined}</td></tr>`).join('')}</table>` : '<p class="muted">No outcomes yet.</p>';
+  let h = '';
+  if (L.repeat_questions.length) h += `<h3>Questions that keep stopping applications</h3><p class="muted">Answer once; used on every form after.</p>` +
+    L.repeat_questions.map(q => `<div class="qrow"><span class="q">${esc(q.question)} <span class="muted">(${q.jobs} jobs)</span></span>
+      <input class="imp-in" data-q="${esc(q.question)}" placeholder="Your answer"></div>`).join('') +
+    `<button class="btn primary small" onclick="saveImpAnswers()">Save answers</button>`;
+  if (L.style_proposals.length) h += `<h3>Writing rules learned from your edits</h3>` + L.style_proposals.map(p =>
+    `<div class="row"><span style="flex:1">${esc(p.text)}</span><button class="btn small primary" onclick="styleRule(this.dataset.t,'approve')" data-t="${esc(p.text)}">Use it</button><button class="btn small" onclick="styleRule(this.dataset.t,'reject')" data-t="${esc(p.text)}">No</button></div>`).join('');
+  if (L.style_rules.length) h += `<h3>Writing rules in use</h3>` + L.style_rules.map(r =>
+    `<div class="row"><span style="flex:1">✓ ${esc(r)}</span><button class="btn small" onclick="styleRule(this.dataset.t,'remove')" data-t="${esc(r)}">Remove</button></div>`).join('');
+  if (L.cv_lessons.length || L.skill_gaps.length) h += `<h3>Learned from declined applications</h3>` +
+    L.cv_lessons.slice(-8).map(x => `<div>📝 ${esc(x.text)} <span class="muted">(${x.count || 1}×)</span></div>`).join('') +
+    L.skill_gaps.slice(-8).map(x => `<div>🧩 Skill gap: ${esc(x.text)} <span class="muted">(${x.count || 1}×; never added to your CV)</span></div>`).join('');
+  const r = L.replay || {};
+  h += `<h3>Saved failures</h3><p class="muted">${s.snapshots} pages where an application stopped are saved. Re-testing fills them again offline with today's rules and answers.</p>` +
+    (r.at ? `<p>Last re-test ${esc(r.at.replace('T', ' ').slice(0, 16))}: <b>${r.improved}</b> of ${r.snapshots} would now get further.</p>` : '') +
+    `<button class="btn small" onclick="api('/api/learner/replay', {}).then(() => alert('Re-testing in the background — check back in a minute.'))">Re-test saved failures</button>`;
+  $('#imp').innerHTML = h;
+}
+async function saveImpAnswers() {
+  const answers = {}; document.querySelectorAll('.imp-in').forEach(i => { if (i.value.trim()) answers[i.dataset.q] = i.value.trim(); });
+  if (!Object.keys(answers).length) return;
+  await api('/api/answers', {answers}); loadStats();
+}
+async function styleRule(text, action) { await api('/api/learner/style', {text, action}); loadStats(); }
+
+async function runAutopilot() {
+  await saveSettings();
+  const r = await api('/api/autopilot/run', {});
+  $('#ap-note').textContent = r.started ? 'Started — watch the Bot activity on the Jobs tab.' : (r.why || '');
 }
 
 /* ---------- accounts ---------- */
@@ -287,14 +428,49 @@ async function loadEnv() {
   $('#ca-rows').innerHTML = Object.entries(ca).map(([h, a]) => `<tr><td>${esc(h)}</td><td>${esc(a.company)}</td><td>${esc(a.status)}</td><td class="muted">${esc(a.when)}</td></tr>`).join('')
     || '<tr><td colspan="4" class="muted">None yet.</td></tr>';
   $('#env-seek').innerHTML = mark(e.seek); $('#env-linkedin').innerHTML = mark(e.linkedin); $('#env-claude').innerHTML = mark(e.claude);
+  $('#env-email').innerHTML = mark(e.email);
+  const ph = await api('/api/phone');
+  $('#phone-info').innerHTML = ph.enabled
+    ? `<p class="ok">✓ Phone access is on. Open one of these on your phone and sign in with your app password:</p>` +
+      ph.addresses.map(a => `<p><code style="font-size:15px">${esc(a.url)}</code> <span class="muted">${esc(a.kind)}</span></p>`).join('') +
+      `<p class="muted">The laptop must be on, awake and running the app. Away from home, use the Tailscale address (see below if there isn't one).</p>`
+    : `<p>Off. To turn it on, add these two lines to your .env file, save, and restart the app (close the black window, run run_jobbot.bat again):</p>
+       <pre style="background:#f6f7f9;padding:8px;border-radius:6px">PHONE_ACCESS=yes
+APP_PASSWORD=a password of 8+ characters (not your SEEK one)</pre>`;
+  $('#phone-info').innerHTML += `<details><summary>Using it away from home (Tailscale, free)</summary><p class="muted">Install Tailscale on the laptop
+    (tailscale.com/download) and on your phone (App Store / Google Play), and sign in to both with the same account. A <b>Tailscale (works anywhere)</b>
+    address then appears above. It's a private, encrypted link between your own devices: the app is never put on the public internet.</p></details>`;
+  const ib = await api('/api/inbox');
+  $('#inbox-last').textContent = ib.last_check ? 'last checked ' + ib.last_check.replace('T', ' ').slice(0, 16) : '';
+  $('#inbox-err').textContent = ib.last_error ? '✗ ' + ib.last_error : '';
+  const KIND = {received:'✓ received', viewed:'👀 viewed', declined:'✗ declined', interview:'🎉 interview', assessment:'📝 assessment', offer:'🎉 offer', verification:'🔑 confirm account', other:'other'};
+  $('#inbox-rows').innerHTML = ib.log.slice().reverse().map(m => `<tr><td>${esc(m.subject)}<br><span class="muted">${esc(m.from)}</span></td><td>${KIND[m.kind] || esc(m.kind)}</td>
+     <td>${m.job ? esc(m.title + ' — ' + m.company) : '<span class="muted">no matching job</span>'}</td></tr>`).join('')
+    || '<tr><td colspan="3" class="muted">Nothing yet.</td></tr>';
   return e;
 }
 function testLogin(p) { api('/api/login/'+p, {}); }
+async function checkInbox() {
+  const r = await api('/api/inbox/check', {});
+  alert(r.started ? 'Checking your email in the background — refresh this tab in a minute.' : r.why);
+}
 
 /* ---------- jobs ---------- */
 let JOBS = [];
-const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped'};
-async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); }
+const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped', blocked:'Site paused', submitting:'Sending…', not_a_fit:'Not a fit'};
+api('/api/phone').then(p => { if (p.enabled) $('#signout').style.display = ''; });
+async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); nagFacts(); loadNews(); }
+async function loadNews() {
+  const ib = await api('/api/inbox');
+  $('#news').style.display = ib.news.length ? '' : 'none';
+  $('#news').innerHTML = ib.news.map(n => `🎉 <b>${esc(n.kind === 'offer' ? 'Job offer' : n.kind === 'assessment' ? 'Assessment to do' : 'Interview invite')}</b>: ${esc(n.title)} at ${esc(n.company)} — “${esc(n.subject)}”`).join('<br>')
+    + ' <button class="btn small" onclick="api(\'/api/inbox/seen\', {}).then(loadNews)">Got it</button>';
+}
+function nagFacts() {
+  const open = FACTS.filter(([k]) => !['gender','indigenous','disability'].includes(k) && !(PROFILE[k] || '').trim()).length;
+  $('#facts-nag').style.display = open ? '' : 'none';
+  $('#facts-nag').innerHTML = `💡 ${open} quick facts about you aren't filled in yet, so the bot will stop and ask on jobs that need them. <a href="#" onclick="document.querySelector('nav button[data-tab=profile]').click();setTimeout(()=>$('#facts-card').scrollIntoView(),50);return false">Fill them in once</a>.`;
+}
 const NEEDS = j => ['needs_input', 'ready_for_review'].includes(j.status);
 function showAttention() { $('#filter').value = 'attention'; renderJobs(); window.scrollTo({top: 0, behavior: 'smooth'}); }
 let SEEN = null;
@@ -326,7 +502,7 @@ function renderJobs() {
   document.querySelectorAll('.qa-in').forEach(i => { TYPED[i.dataset.q] = i.value; });
   const f = $('#filter').value, pf = $('#pfilter').value, q = $('#q').value.toLowerCase();
   const match = j => (!pf || j.portal === pf) && (!q || (j.title+' '+j.company).toLowerCase().includes(q));
-  const ORDER = {needs_input:0, ready_for_review:1, error:2, external:2, applying:3, queued:3, new:4, skipped:6};
+  const ORDER = {needs_input:0, ready_for_review:1, error:2, blocked:2, external:2, submitting:3, applying:3, queued:3, new:4, not_a_fit:5, skipped:6};
   const rows = JOBS.filter(j => j.status !== 'applied' && (f === 'attention' ? NEEDS(j) : (!f || j.status === f)) && match(j))
                    .map((j, i) => [j, i]).sort((a, b) => ((ORDER[a[0].status] ?? 4) - (ORDER[b[0].status] ?? 4)) || (a[1] - b[1])).map(x => x[0]);
   const applied = JOBS.filter(j => j.status === 'applied' && match(j));
@@ -334,15 +510,17 @@ function renderJobs() {
   $('#appliedrows').innerHTML = applied.map(j => `<tr>
       <td><span class="portal ${j.portal}">${PNAME(j)}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a><br><span class="muted">${esc(j.company)}</span></td>
       <td>${esc(j.location)}</td>
-      <td><span class="st applied">${esc(j.applied_on === new Date().toLocaleDateString('en-CA') ? 'Today' : j.applied_on || '')}</span></td>
+      <td><span class="st applied">${esc(j.applied_on === new Date().toLocaleDateString('en-CA') ? 'Today' : j.applied_on || '')}</span>
+        ${j.outcome ? `<span class="st ${j.outcome === 'declined' ? 'error' : 'ready_for_review'}">${esc({declined:'Declined', interview:'Interview', assessment:'Assessment', offer:'Offer', viewed:'Viewed'}[j.outcome] || j.outcome)}</span>` : ''}
+        ${j.email_confirmed ? '<span class="muted" title="Confirmation email received">✉✓</span>' : ''}</td>
       <td class="row">${j.docs_ready ? `<button class="btn small" onclick="openDocs('${esc(j.id)}')">View CV &amp; letter</button>` : ''}</td></tr>`).join('')
     || '<tr><td colspan="4" class="muted" style="padding:14px">Nothing applied yet today.</td></tr>';
   const checked = new Set([...document.querySelectorAll('.pick:checked')].map(c => c.value));
   $('#jobrows').innerHTML = rows.map(j => {
     const tag = PNAME(j);
     const easy = j.easy_apply ? ' · <span class="muted">Easy Apply</span>' : '';
-    const qlist = (j.unanswered || []);
-    const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|the site says|went through|stuck on|still asked|account created|the company|the job is closed|applies on|this site|this company|creating an account|\w+error)/i.test(q);
+    const qlist = j.status === 'not_a_fit' ? [] : (j.unanswered || []);
+    const isQuestion = q => !/^(couldn|no apply|easy apply window|too many|not signed|seek says|the site says|went through|stuck on|still asked|account created|the company|the job is closed|the app stopped|sending failed|[\w.-]+ is paused|applies on|this site|this company|creating an account|\w+error)/i.test(q);
     const asks = qlist.filter(isQuestion), notes = qlist.filter(q => !isQuestion(q));
     let qs = notes.length ? `<div class="q">⚠ ${notes.map(esc).join('<br>⚠ ')}</div>` : '';
     if (asks.length && ['needs_input','error'].includes(j.status)) {
@@ -364,14 +542,20 @@ function renderJobs() {
            <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
            <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open ${j.portal === 'direct' ? 'the site' : 'on ' + PNAME(j)}</a></div>`;
     }
+    if (j.standard_docs && !j.docs_ready)
+      qs += `<div class="muted" style="margin-top:4px" title="${esc(j.standard_docs)}">📄 Sent with your standard CV: ${esc(j.standard_docs.slice(0, 140))}</div>`;
+    if (j.status === 'not_a_fit')
+      qs += `<div class="muted" style="margin-top:4px">Screener: ${(j.unanswered || []).map(esc).join(' ')}</div>`;
+    const fit = j.fit_score != null ? `<span class="fit" title="How well your CV matches (Screener)">fit ${j.fit_score}</span>` : '';
     const done = j.status === 'applied';
     return `<tr class="${NEEDS(j) ? 'attn' : ''}">
       <td><input type="checkbox" class="pick" value="${esc(j.id)}" ${checked.has(j.id)?'checked':''} ${done?'disabled':''}></td>
-      <td><span class="portal ${j.portal}">${tag}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a>${easy}<br><span class="muted">${esc(j.company)} ${j.salary ? '· '+esc(j.salary) : ''}</span>${qs}</td>
+      <td><span class="portal ${j.portal}">${tag}</span> <a href="${esc(j.url)}" target="_blank"><b>${esc(j.title)}</b></a>${fit}${easy}<br><span class="muted">${esc(j.company)} ${j.salary ? '· '+esc(j.salary) : ''}</span>${qs}</td>
       <td>${esc(j.location)}</td>
       <td><span class="st ${j.status}">${LABEL[j.status] || j.status}</span></td>
       <td><div class="row">
-        ${done || j.status === 'ready_for_review' ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error','external'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
+        ${j.status === 'not_a_fit' ? `<button class="btn small" onclick="applyAnyway('${esc(j.id)}')">Apply anyway</button>` : ''}
+        ${done || ['ready_for_review','not_a_fit'].includes(j.status) ? '' : `<button class="btn primary small" onclick="applyIds(['${esc(j.id)}'])">${['needs_input','error','external','blocked'].includes(j.status) ? 'Try again' : 'Apply'}</button>`}
         ${j.status === 'ready_for_review' ? `<button class="btn primary small" onclick="openReview('${esc(j.id)}')">Review &amp; submit</button>` : ''}
         ${['ready_for_review','needs_input','error','external'].includes(j.status) ? `<button class="btn small" onclick="mark('${esc(j.id)}','applied')">I submitted it</button>` : ''}
         <button class="btn small" onclick="${j.docs_ready ? `openDocs('${esc(j.id)}')` : `writeDocs('${esc(j.id)}')`}">${j.docs_ready ? 'View CV & letter' : 'Write CV & letter'}</button>
@@ -427,6 +611,9 @@ function openReview(id) {
   RID = id; const j = JOBS.find(x => x.id === id) || {};
   $('#r-title').textContent = `${j.title} — ${j.company}`;
   $('#r-img').src = `/files/${encodeURIComponent(id)}/review.png?t=${Date.now()}`;
+  const v = j.verify || {};
+  $('#r-checks').innerHTML = (v.reasons || []).map(r => `<div style="color:var(--warn)">✋ ${esc(r)}</div>`).join('')
+    + (v.passed || []).map(p => `<div class="ok">✓ ${esc(p)}</div>`).join('');
   $('#r-docs').style.display = j.docs_ready ? '' : 'none';
   $('#r-docs').onclick = () => { $('#review').style.display='none'; openDocs(id); };
   $('#review').style.display = 'block';

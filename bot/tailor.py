@@ -136,6 +136,21 @@ def _call(client, content):
     return json.loads(text)
 
 
+def _learned():
+    """Writing rules you approved, and lessons from declined applications."""
+    from . import learner, store
+    rules = learner.style_rules()
+    lessons = store._read("lessons.json", {}).get("cv_lessons") or []
+    out = ""
+    if rules:
+        out += "<applicant_style_rules>\n" + "\n".join(f"- {r}" for r in rules) + "\n</applicant_style_rules>\n\n"
+    if lessons:
+        out += ("<lessons_from_declined_applications>\nEmphasis that would have helped in similar roles. Apply only "
+                "where the CV genuinely supports it; never add anything the CV doesn't show:\n"
+                + "\n".join(f"- {x.get('text')}" for x in lessons[-10:]) + "\n</lessons_from_declined_applications>\n\n")
+    return out
+
+
 def write_documents(job, description, profile, log=print):
     """Returns dict with cv, cover_letter, match_notes. Raises on failure."""
     import anthropic
@@ -151,7 +166,8 @@ def write_documents(job, description, profile, log=print):
     ask = (f"<applicant_details>\n{json.dumps(applicant, indent=1)}\n</applicant_details>\n\n"
            f"<job_ad>\nTitle: {job.get('title')}\nCompany: {job.get('company')}\n"
            f"Location: {job.get('location')}\n\n{description[:20000]}\n</job_ad>\n\n"
-           "Write the tailored CV and cover letter for this job.")
+           + _learned()
+           + "Write the tailored CV and cover letter for this job.")
     client = anthropic.Anthropic()
     log(f"  writing tailored CV + cover letter with Claude…")
     data = _call(client, cv_blocks + [{"type": "text", "text": ask}])
@@ -165,6 +181,36 @@ def write_documents(job, description, profile, log=print):
                + "\n\nIt uses these stock phrases or characters: " + ", ".join(repr(h) for h in hits)
                + ". Rewrite it so none of them appear, keeping every fact the same. "
                  "Read the cover letter aloud in your head: it should sound like a real person.")
+        data = _call(client, cv_blocks + [{"type": "text", "text": fix}])
+
+    # Writing Critic: every claim must come from your real CV. Up to 2 rewrites, else don't use it.
+    from . import critic
+    for attempt in range(3):
+        problems = critic.code_check(data, profile, description)
+        err = None
+        for _ in range(2):
+            try:
+                problems += critic.claude_check(client, cv_blocks, data, profile, MODEL)
+                err = None
+                break
+            except Exception as e:   # e.g. overloaded: try once more
+                err = e
+        if err is not None:
+            raise RuntimeError(f"the truth check couldn't run ({err.__class__.__name__}), so the tailored "
+                               "documents weren't used")
+        if not problems:
+            log("  ✓ truth check passed: everything in the new CV and letter is in your real CV")
+            data["critic"] = {"result": "pass", "rewrites": attempt}
+            return data
+        if attempt == 2:
+            raise RuntimeError("the tailored CV still claimed things your CV doesn't show ("
+                               + "; ".join(problems[:3])[:300] + "), so it wasn't used")
+        log("  fixing claims your CV doesn't support: " + "; ".join(problems[:4])[:300])
+        fix = (ask + "\n\nHere is your previous draft:\n" + json.dumps(data)
+               + "\n\nA fact-checker compared it with the real CV and found these problems:\n"
+               + "\n".join(f"- {p}" for p in problems)
+               + "\n\nRewrite it so every claim is supported by the CV: remove or correct each problem. "
+                 "Keep everything else, and keep it sounding natural with none of the banned phrases.")
         data = _call(client, cv_blocks + [{"type": "text", "text": fix}])
     return data
 

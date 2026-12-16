@@ -35,6 +35,16 @@ DEFAULT_PROFILE = {
     "requires_sponsorship": "No",
     "drivers_licence": "Yes",
     "willing_to_relocate": "No",
+    # ── Facts about you (asked once, on the My details tab). Empty = "ask me" ──
+    "citizenship": "",          # Australian citizen / New Zealand citizen / Permanent resident / Temporary visa
+    "security_clearance": "",   # None / Baseline / NV1 / NV2 / PV
+    "wwcc": "",                 # Working With Children Check: Yes / No
+    "previous_employers": "",   # comma separated, e.g. "Telstra, Woolworths"
+    "highest_education": "",
+    "criminal_record": "",      # No / Yes (only you set this)
+    "gender": "",               # identity answers: only ever what you choose here
+    "indigenous": "",
+    "disability": "",
     # Extra question -> answer pairs. If a question contains `match`, `answer` is used.
     "custom_answers": [],
 }
@@ -49,6 +59,16 @@ DEFAULT_SETTINGS = {
     "tailor_docs": True,
     "max_per_day": 25,
     "pages_per_search": 2,
+    # Autopilot: search and apply by itself at these times, sending only what the Verifier approves
+    "autopilot": False,
+    "autopilot_times": "09:00, 14:00",
+    "quiet_hours": "23-7",
+    # Screener: skip clear mismatches before applying
+    "screen_jobs": True,
+    "min_salary": "",
+    "dealbreakers": "",
+    # Inbox agent: read emails about your applications every 2 hours (needs EMAIL_* in .env)
+    "email_check": True,
 }
 
 
