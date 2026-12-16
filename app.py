@@ -139,7 +139,13 @@ def phone_addresses(port):
 def phone_info():
     port = int(os.getenv("PORT", "5055"))
     return jsonify(enabled=PHONE_ACCESS, addresses=phone_addresses(port) if PHONE_ACCESS else [],
-                   password_set=len(APP_PASSWORD) >= 8)
+                   password_set=len(APP_PASSWORD) >= 8, autostart=_autostart_on())
+
+
+def _autostart_on():
+    """True when install_autostart.bat has put the app in Windows start-up."""
+    appdata = os.getenv("APPDATA")
+    return bool(appdata) and (Path(appdata) / "Microsoft/Windows/Start Menu/Programs/Startup/Job Auto-Apply.vbs").exists()
 
 
 @app.get("/")

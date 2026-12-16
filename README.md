@@ -51,6 +51,17 @@ Paste a link to any job ad or application page (a company careers site, Workday,
 - The laptop has to stay on, awake and running the app (Settings → Power → Sleep: Never while plugged in).
 - 5 wrong passwords lock sign-in for 15 minutes. Changing `APP_PASSWORD` signs out every device.
 
+## Keep it running by itself
+
+Double-click **install_autostart.bat** once (after run_jobbot.bat has worked once). From then on the app starts
+hidden every time you log in to Windows and restarts itself if it stops, so you can just open it on your phone.
+It also offers to keep the laptop awake while plugged in (lid closed too). Turn on **Autopilot** in Settings
+if you want it to apply on its own schedule.
+
+- To stop it and turn this off: double-click **uninstall_autostart.bat**.
+- After the laptop restarts, log in to Windows once; it starts then.
+- Background log: `data/service.log`.
+
 ## The agents (see docs/multi-agent-design.md)
 - **Orchestrator**: retries temporary errors, pauses a site for 24 h after 3 failures or a robot check, never sends an application twice, logs everything to data/events.jsonl.
 - **Screener**: skips clear mismatches (shown as “Not a fit” with an Apply anyway button), asks when a hard requirement depends on a fact it doesn't know.

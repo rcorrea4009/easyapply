@@ -6,6 +6,13 @@ echo.
 echo  Job Auto-Apply is starting...
 echo  Folder: %CD%
 echo.
+netstat -ano | findstr /r /c:"127.0.0.1:5055 .*LISTENING" /c:"0.0.0.0:5055 .*LISTENING" >nul
+if not errorlevel 1 (
+    echo  It's already running in the background - opening it in your browser.
+    start "" http://localhost:5055
+    ping -n 4 127.0.0.1 >nul
+    exit /b
+)
 
 REM ---- find Python (the "python" Microsoft Store shortcut does nothing, so test it really runs)
 set PY=

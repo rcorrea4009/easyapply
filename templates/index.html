@@ -437,6 +437,9 @@ async function loadEnv() {
     : `<p>Off. To turn it on, add these two lines to your .env file, save, and restart the app (close the black window, run run_jobbot.bat again):</p>
        <pre style="background:#f6f7f9;padding:8px;border-radius:6px">PHONE_ACCESS=yes
 APP_PASSWORD=a password of 8+ characters (not your SEEK one)</pre>`;
+  $('#phone-info').innerHTML += ph.autostart
+    ? `<p class="ok">✓ Starts by itself when you log in to the laptop, and restarts if it stops.</p>`
+    : `<p class="muted">Want it running without opening anything? On the laptop, double-click <b>install_autostart.bat</b> in the easyapply folder.</p>`;
   $('#phone-info').innerHTML += `<details><summary>Using it away from home (Tailscale, free)</summary><p class="muted">Install Tailscale on the laptop
     (tailscale.com/download) and on your phone (App Store / Google Play), and sign in to both with the same account. A <b>Tailscale (works anywhere)</b>
     address then appears above. It's a private, encrypted link between your own devices: the app is never put on the public internet.</p></details>`;
