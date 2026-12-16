@@ -21,6 +21,13 @@ def region_for(location=""):
         return "nz"
     if location:
         return "au"
+    try:  # no place given: follow your saved locations (all in NZ -> the NZ site)
+        from . import store
+        saved = [l for l in store.get_settings().get("locations", []) if l.strip()]
+        if saved and all(_NZ.search(l) for l in saved):
+            return "nz"
+    except Exception:
+        pass
     return "nz" if "nz" in os.getenv("SEEK_DOMAIN", "").lower() else "au"
 
 

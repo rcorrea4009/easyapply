@@ -449,7 +449,14 @@ def _google_signin(page, log):
             if acct.count():
                 acct.first.click()
                 log(f"  Google: picked {email}")
-                page.wait_for_timeout(5000)  # (wait on the site's page: Google's pop-up may close itself)
+                # Google takes a while here: wait until it lets us through, wants your password, or asks to continue
+                for _ in range(25):
+                    page.wait_for_timeout(1000)  # (wait on the site's page: Google's pop-up may close itself)
+                    try:
+                        if g.is_closed() or "google." not in g.url or                                 g.locator("input[type=password]:visible").count() or                                 has_text_control(g, r"^(continue|allow|confirm)$", roles=("button",)):
+                            break
+                    except Exception:
+                        pass
         # Google sometimes wants your password again for a new site: that's yours to type, never the bot's
         if not g.is_closed() and "google." in g.url and g.locator("input[type=password]:visible").count():
             if not WINDOW:

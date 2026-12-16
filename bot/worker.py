@@ -8,8 +8,11 @@ import traceback
 from datetime import date, datetime
 from pathlib import Path
 
-from . import answerer, formfill, store, seek, linkedin, tailor
-from .common import applied_date, google_signed_in, submit_external, wait_for_human
+from . import answerer, common, direct, formfill, store, seek, linkedin, tailor
+from .common import (GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in,
+                     submit_external, wait_for_human)
+
+MODULES = {"seek": seek, "linkedin": linkedin, "direct": direct}
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
 
@@ -382,9 +385,24 @@ class Worker:
                 self.submit("apply", job_id=job_id)
                 return
         store.update_job(job_id, **fields)
+        self._tidy_tabs()
         if unanswered:
             self.log("  needs your answer: " + "; ".join(unanswered[:6]))
         self.log(f"   status: {status}")
+
+    def _tidy_tabs(self):
+        """Close the tabs a job left behind (company sites, pop-ups) — keep one, plus forms waiting for your OK."""
+        keep = set(self.review_pages.values())
+        try:
+            pages = self._ctx.pages if self._ctx is not None else []
+        except Exception:
+            return
+        for pg in pages[1:]:
+            if pg not in keep:
+                try:
+                    pg.close()
+                except Exception:
+                    pass
 
 
     def _submit(self, job_id):
