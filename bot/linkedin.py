@@ -1,6 +1,7 @@
 """LinkedIn: login, search, Easy Apply, and external 'Apply' links."""
 import os
 import re
+from pathlib import Path
 from urllib.parse import quote_plus
 
 from .common import click_text, has_text_control, visible, wait_for_human, fill_external, open_external, apply_external
@@ -40,6 +41,37 @@ def login(page, log, interactive=True):
     return wait_for_human(page, done, log, "LinkedIn wants a security check / verification code")
 
 
+class SignedOut(Exception):
+    """LinkedIn showed its sign-in page instead of the job search."""
+
+
+_CARD = 'li[data-occludable-job-id], div[data-job-id], a[href*="/jobs/view/"], a[href*="currentJobId="]'
+_DEBUG_SHOT = Path(__file__).resolve().parent.parent / "data" / "last_linkedin_search.png"
+
+
+def _why_empty(page, log):
+    """No job cards: work out whether we were signed out or the page just looks different."""
+    url = page.url
+    try:
+        title = page.title()
+        text = page.locator("body").inner_text(timeout=3000)[:3000]
+    except Exception:
+        title, text = "", ""
+    try:
+        page.screenshot(path=str(_DEBUG_SHOT))
+    except Exception:
+        pass
+    if (not _logged_in_url(url) or "/jobs" not in url
+            or re.search(r"sign in|join now|log in or sign up", f"{title} {text[:600]}", re.I)
+            and not re.search(r"no matching jobs|no results", text, re.I)):
+        raise SignedOut(f"LinkedIn showed '{title or url}' instead of the job search")
+    if re.search(r"no matching jobs|no results found|we couldn.t find", text, re.I):
+        log("LinkedIn: no jobs match this search.")
+    else:
+        log(f"LinkedIn: the results page looks different from what the bot knows ('{title[:60]}'). "
+            f"Saved a picture of it to data/last_linkedin_search.png.")
+
+
 def search(page, keywords, location, pages, easy_only, log):
     jobs = []
     for pg in range(pages):
@@ -48,9 +80,9 @@ def search(page, keywords, location, pages, easy_only, log):
         log(f"LinkedIn: searching '{keywords}' in '{location}' (page {pg + 1})")
         page.goto(url, wait_until="domcontentloaded")
         try:
-            page.wait_for_selector("li[data-occludable-job-id], div[data-job-id]", timeout=15000)
+            page.wait_for_selector(_CARD, timeout=15000)
         except Exception:
-            log("LinkedIn: no results on this page.")
+            _why_empty(page, log)
             break
         # cards render lazily – scroll the results list
         for _ in range(10):
@@ -66,6 +98,17 @@ def search(page, keywords, location, pages, easy_only, log):
                      location: q('.artdeco-entity-lockup__caption, .job-card-container__metadata-item'),
                      easy: /easy apply/i.test(li.innerText) };
         })""")
+        if not cards:
+            # LinkedIn sometimes drops the data-occludable-job-id lists: fall back to the job links.
+            cards = page.evaluate("""() => { const seen = new Set(), out = [];
+                for (const a of document.querySelectorAll('a[href*="/jobs/view/"], a[href*="currentJobId="]')) {
+                  const m = a.href.match(/jobs\\/view\\/(\\d+)|currentJobId=(\\d+)/); if (!m) continue;
+                  const id = m[1] || m[2]; if (seen.has(id)) continue; seen.add(id);
+                  const box = a.closest('li, [data-job-id], .job-card-container') || a.parentElement;
+                  const lines = (box ? box.innerText : a.innerText).split('\\n').map(s => s.trim()).filter(Boolean);
+                  out.push({id, title: (a.getAttribute('aria-label') || a.innerText || lines[0] || '').replace(/\\s+/g,' ').replace(/ with verification$/,'').trim(),
+                            company: lines[1] || '', location: lines[2] || '', easy: /easy apply/i.test(box ? box.innerText : '')});
+                } return out; }""")
         for c in cards:
             if not c.get("id") or not c.get("title"):
                 continue

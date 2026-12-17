@@ -561,7 +561,10 @@ class Worker:
                 continue
             # "graduate tester, junior qa test" = one search per phrase, not one search for all the words
             phrases = [k.strip() for k in s["keywords"].split(",") if k.strip()]
+            signed_out = False
             for loc in locations:
+                if signed_out:
+                    break
                 for kw in phrases:
                     page = self._page()
                     try:
@@ -570,6 +573,13 @@ class Worker:
                         else:
                             jobs = linkedin.search(page, kw, loc, int(s["pages_per_search"]),
                                                    s["easy_apply_only"], self.log)
+                    except linkedin.SignedOut as e:
+                        self.logged_in["linkedin"] = False
+                        signed_out = True
+                        self.log(f"⚠ LinkedIn signed the bot out ({e}). Skipping LinkedIn this run. "
+                                 "Fix: Accounts tab → LinkedIn → Sign in now (on the laptop).")
+                        orch.event("-", "linkedin", "signed_out", str(e))
+                        break
                     except Exception as e:
                         self.log(f"✖ {portal} search for '{kw}' in '{loc}' failed: "
                                  f"{str(e).splitlines()[0][:160]} — moving on.")
