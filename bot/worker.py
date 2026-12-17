@@ -16,6 +16,19 @@ MODULES = {"seek": seek, "linkedin": linkedin, "direct": direct}
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
 
+_NZ = re.compile(r"\bNZ\b|New Zealand|Wellington|Auckland|Christchurch|Hamilton|Tauranga|Dunedin|"
+                 r"Palmerston North|Napier|Nelson|Lower Hutt|Porirua|Upper Hutt", re.I)
+
+
+def is_nz(job):
+    """A New Zealand job (these get applied to first)."""
+    url = (job.get("url") or "").lower()
+    if "nz.seek.com" in url or ".co.nz" in url or ".nz/" in url:
+        return True
+    if "au.seek.com" in url or ".com.au" in url:
+        return False
+    return bool(_NZ.search(f"{job.get('location') or ''} {job.get('search_location') or ''}"))
+
 
 class Worker:
     def __init__(self):
@@ -166,7 +179,14 @@ class Worker:
         self.submit("search")
         self._wait_idle()
         done = {"applied": 0, "ready_for_review": 0, "needs_input": 0, "skipped": 0, "other": 0, "paused": 0}
-        for job in [j for j in store.get_jobs() if j.get("status") == "new"]:
+        # New jobs, plus "queued" ones left over from before a restart (the queue is idle now, so
+        # nothing else is handling them). New Zealand jobs go first, then everything else.
+        todo = [j for j in store.get_jobs() if j.get("status") in ("new", "queued")]
+        todo.sort(key=lambda j: 0 if is_nz(j) else 1)
+        if todo:
+            nz = sum(1 for j in todo if is_nz(j))
+            self.log(f"Autopilot: {len(todo)} jobs to try — {nz} in New Zealand first, then {len(todo) - nz} others.")
+        for job in todo:
             s = store.get_settings()
             if not manual and not s.get("autopilot"):
                 self.log("Autopilot was switched off — stopping.")

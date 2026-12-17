@@ -494,8 +494,9 @@ async function testLogin(p) {
   const r = await api('/api/login/'+p, {});
   const name = {google:'Google', seek:'SEEK', linkedin:'LinkedIn'}[p] || p;
   let msg = p === 'google'
-    ? (ON_BOT_LAPTOP ? 'A Chrome window will open. Sign in to Google there, then close that window.'
-      : `A Chrome window will open ON THE LAPTOP the bot runs on (not on this ${DEVICE}). Sign in to Google there, then close that window.`)
+    ? (ON_BOT_LAPTOP ? 'Checking Google. If the bot isn\'t signed in yet, a Chrome window opens: sign in there, then close that window.'
+      : `Checking Google. If the bot isn't signed in yet, a Chrome window opens ON THE LAPTOP the bot runs on (not on this ${DEVICE}).`)
+      + '\n\nNo window? Then it\'s already signed in and there is nothing to do. The Bot activity box on the Jobs tab says which.'
     : `Signing in to ${name}. If it needs you, a Chrome window opens ${ON_BOT_LAPTOP ? 'here' : 'on the laptop the bot runs on'}.`;
   if (r.busy || r.waiting) msg += `\n\nThe bot is busy right now (${r.busy || 'other tasks'}${r.waiting ? ', ' + r.waiting + ' waiting' : ''}), so this starts when that's done. Watch the log on the Jobs tab.`;
   alert(msg);
