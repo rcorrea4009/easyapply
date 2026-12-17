@@ -117,6 +117,7 @@
     </div>
     <p class="muted" id="hint"></p>
     <p id="facts-nag" style="display:none;margin:4px 0" class="muted"></p>
+    <div id="relay-bar" style="display:none;border-radius:8px;padding:10px;margin-top:8px"></div>
     <div id="news" style="display:none;background:#e7f6ec;border:1px solid #b7e1c3;border-radius:8px;padding:10px;margin-top:8px"></div>
     <div id="attention" onclick="showAttention()" style="display:none"></div>
   </div>
@@ -241,6 +242,7 @@
   <div class="card" id="phone-card">
     <h2>Use it on your phone</h2>
     <div id="phone-info"></div>
+    <div id="relay-info"></div>
   </div>
   <div class="card">
     <h2>Email <span class="muted" style="font-weight:400">(optional: lets the bot see replies from employers)</span></h2>
@@ -417,7 +419,8 @@ async function styleRule(text, action) { await api('/api/learner/style', {text, 
 async function runAutopilot() {
   await saveSettings();
   const r = await api('/api/autopilot/run', {});
-  $('#ap-note').textContent = r.started ? 'Started — watch the Bot activity on the Jobs tab.' : (r.why || '');
+  $('#ap-note').textContent = r.for_laptop ? 'Saved — the laptop runs it as soon as it is on.'
+    : r.started ? 'Started — watch the Bot activity on the Jobs tab.' : (r.why || '');
 }
 
 /* ---------- accounts ---------- */
@@ -430,6 +433,19 @@ async function loadEnv() {
     || '<tr><td colspan="4" class="muted">None yet.</td></tr>';
   $('#env-seek').innerHTML = mark(e.seek); $('#env-linkedin').innerHTML = mark(e.linkedin); $('#env-claude').innerHTML = mark(e.claude);
   $('#env-email').innerHTML = mark(e.email);
+  const rl = await api('/api/relay');
+  if (rl.mode === 'relay') {
+    $('#phone-info').innerHTML = `<p class="ok">✓ You're on your always-on link. It works even when the laptop is off:
+      what you do here is saved and the laptop does it when it's on. Sign-ins, CV files and the bot's browser stay on the laptop.</p>`;
+    $('#relay-info').innerHTML = '';
+    return loadInboxCard(e);
+  }
+  $('#relay-info').innerHTML = rl.configured
+    ? (rl.ok ? `<p class="ok">✓ Synced with your always-on link (${esc(rl.url)}), last ${esc((rl.last_sync || '').replace('T', ' '))}.
+               ${rl.done ? rl.done + ' change(s) from your phone done.' : ''}</p>`
+             : `<p class="bad">✗ ${esc(rl.error || 'Not synced yet')}. It retries every 20 seconds.</p>`)
+    : `<p class="muted">Always-on link: not set up. When you want the app reachable with the laptop off, follow
+       docs/always-on-link.md (a small server, about US$3–6 a month).</p>`;
   const ph = await api('/api/phone');
   const anywhere = ph.anywhere
     ? `<p class="ok">✓ Your link that works anywhere, on any network. Save it on your phone:</p>
@@ -449,6 +465,9 @@ APP_PASSWORD=a password of 8+ characters (not your SEEK one)</pre>`;
     ? `<p class="ok">✓ Starts by itself when you log in to the laptop, and restarts if it stops.</p>`
     : `<p class="muted">Want it running without opening anything? On the laptop, double-click <b>install_autostart.bat</b> in the easyapply folder.</p>`;
 
+  return loadInboxCard(e);
+}
+async function loadInboxCard(e) {
   const ib = await api('/api/inbox');
   $('#inbox-last').textContent = ib.last_check ? 'last checked ' + ib.last_check.replace('T', ' ').slice(0, 16) : '';
   $('#inbox-err').textContent = ib.last_error ? '✗ ' + ib.last_error : '';
@@ -469,14 +488,31 @@ async function testLogin(p) {
 }
 async function checkInbox() {
   const r = await api('/api/inbox/check', {});
-  alert(r.started ? 'Checking your email in the background — refresh this tab in a minute.' : r.why);
+  alert(r.for_laptop ? 'Saved — the laptop checks your email as soon as it is on.'
+    : r.started ? 'Checking your email in the background — refresh this tab in a minute.' : r.why);
 }
 
 /* ---------- jobs ---------- */
 let JOBS = [];
 const LABEL = {new:'New', queued:'Queued', applying:'Applying…', applied:'Applied ✓', ready_for_review:'Ready — check & submit', external:'Apply on company site', needs_input:'Needs your input', error:'Error', skipped:'Skipped', blocked:'Site paused', submitting:'Sending…', not_a_fit:'Not a fit'};
 api('/api/phone').then(p => { if (p.enabled) $('#signout').style.display = ''; });
-async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); nagFacts(); loadNews(); }
+api('/api/relay').then(r => { if (r.mode === 'relay') $('#signout').style.display = ''; });
+async function loadJobs() { JOBS = await api('/api/jobs'); renderJobs(); nagFacts(); loadNews(); loadRelayBar(); }
+async function loadRelayBar() {
+  const r = await api('/api/relay');
+  const bar = $('#relay-bar');
+  if (r.mode !== 'relay') { bar.style.display = 'none'; return; }
+  bar.style.display = '';
+  const wait = r.waiting ? ` ${r.waiting} change(s) waiting for it.` : '';
+  if (r.laptop_online) {
+    bar.style.background = '#e7f6ec'; bar.style.border = '1px solid #b7e1c3';
+    bar.textContent = '💻 Laptop is on: your changes run within a minute.' + wait;
+  } else {
+    bar.style.background = '#fff6e0'; bar.style.border = '1px solid #f0d58c';
+    bar.textContent = '💤 Laptop is off' + (r.laptop_last_seen ? ' (last seen ' + new Date(r.laptop_last_seen * 1000).toLocaleString([], {weekday:'short', hour:'numeric', minute:'2-digit'}) + ')' : '') +
+      '. Everything you do here is saved and runs when it is back on.' + wait;
+  }
+}
 async function loadNews() {
   const ib = await api('/api/inbox');
   $('#news').style.display = ib.news.length ? '' : 'none';

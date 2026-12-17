@@ -76,6 +76,12 @@ if you want it to apply on its own schedule.
 - After the laptop restarts, log in to Windows once; it starts then.
 - Background log: `data/service.log`.
 
+## Always-on link (works with the laptop off) — optional
+
+A small copy of the app on a cheap server keeps your link working when the laptop is off. Do things there any
+time; the laptop does them when it's on and sends back its latest data. Passwords, your sign-ins and CV files stay
+on the laptop. Setup: [docs/always-on-link.md](docs/always-on-link.md).
+
 ## The agents (see docs/multi-agent-design.md)
 - **Orchestrator**: retries temporary errors, pauses a site for 24 h after 3 failures or a robot check, never sends an application twice, logs everything to data/events.jsonl.
 - **Screener**: skips clear mismatches (shown as “Not a fit” with an Apply anyway button), asks when a hard requirement depends on a fact it doesn't know.

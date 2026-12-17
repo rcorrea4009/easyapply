@@ -1,0 +1,7 @@
+.env
+data/
+venv/
+.git/
+__pycache__/
+*.bat
+*.zip

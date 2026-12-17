@@ -18,7 +18,8 @@ from flask import (Flask, abort, jsonify, redirect, render_template, render_temp
 
 HERE = Path(__file__).resolve().parent
 ENV = HERE / ".env"
-if not ENV.exists():
+_ON_SERVER = os.getenv("RELAY_MODE", "").strip().lower() in ("1", "yes", "true", "on")   # settings come from the host
+if not ENV.exists() and not _ON_SERVER:
     if (HERE / ".env.example").exists():
         shutil.copy(HERE / ".env.example", ENV)
     else:
@@ -26,12 +27,17 @@ if not ENV.exists():
                        "COMPANY_SITES_EMAIL=\nCOMPANY_SITES_PASSWORD=\nANTHROPIC_API_KEY=\n"
                        "EMAIL_ADDRESS=\nEMAIL_APP_PASSWORD=\nEMAIL_IMAP_HOST=\n"
                        "PHONE_ACCESS=no\nAPP_PASSWORD=\n", encoding="utf-8")
-load_dotenv(ENV, override=True)
+load_dotenv(ENV, override=not _ON_SERVER)
 
-from bot import store, tailor  # noqa: E402
-from bot.worker import get_worker  # noqa: E402
+from bot import relay, store, tailor  # noqa: E402
+from bot.worker import get_worker as _laptop_worker  # noqa: E402
 
 app = Flask(__name__)
+
+
+def get_worker():
+    """The bot. On the always-on server there is none: a stand-in shows the laptop's last status."""
+    return relay.Stand_in() if relay.RELAY_MODE else _laptop_worker()
 
 # ── using the app from your phone ─────────────────────────────
 # PHONE_ACCESS=yes in .env makes the app reachable from other devices (your phone on the same Wi-Fi, or
@@ -43,6 +49,14 @@ if PHONE_ACCESS and len(APP_PASSWORD) < 8:
           "  The app stays on this computer only until you set a password.\n")
     PHONE_ACCESS = False
 LOGIN_REQUIRED = PHONE_ACCESS
+if relay.RELAY_MODE:
+    # the always-on link is on the internet: it always needs a strong password, and the laptop's shared secret
+    if len(APP_PASSWORD) < 12 or len(relay.RELAY_TOKEN) < 24:
+        raise SystemExit("RELAY_MODE needs APP_PASSWORD (12+ characters) and RELAY_TOKEN (24+ characters).")
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)   # the host's HTTPS proxy
+    PHONE_ACCESS = LOGIN_REQUIRED = True
+    app.config.update(SESSION_COOKIE_SECURE=True, MAX_CONTENT_LENGTH=25 * 1024 * 1024)
 
 
 def _secret_key():
@@ -120,6 +134,10 @@ def _via_link():
 
 @app.before_request
 def require_login():
+    if request.headers.get("X-Internal") == relay.INTERNAL:
+        return None   # the app doing one of your phone to-dos itself
+    if request.path.startswith("/relay/"):
+        return None   # laptop <-> server: checked with RELAY_TOKEN in those routes
     if not LOGIN_REQUIRED:
         # no password set: never let anyone in through the anywhere-link
         if _via_link():
@@ -132,6 +150,67 @@ def require_login():
     if request.path.startswith(("/api/", "/files/")):
         return jsonify(error="signed out"), 401
     return redirect("/login")
+
+
+# ── the always-on link (see bot/relay.py) ──
+@app.before_request
+def relay_server():
+    """On the server: keep each change you make as a to-do for the laptop, and show it straight away."""
+    if not relay.RELAY_MODE or request.path.startswith("/relay/") or request.path == "/api/relay":
+        return None
+    if request.path.startswith("/files/"):
+        return ("The CV and cover letter files stay on your laptop. Open them there, or read the letter in the "
+                "review window."), 404
+    if request.method == "GET" and request.path in ("/api/env", "/api/phone"):
+        return jsonify(relay.meta()["cached"].get(request.path) or {})
+    if request.method == "POST" and request.path.startswith("/api/"):
+        if request.files:
+            return jsonify(error="Upload files on the laptop."), 400
+        if request.headers.get("X-Internal") != relay.INTERNAL:
+            relay.record("POST", request.path, request.get_json(silent=True))
+    return None
+
+
+def _relay_body():
+    raw = request.get_data()
+    if request.headers.get("Content-Encoding") == "gzip":
+        import gzip
+        raw = gzip.decompress(raw)[:200 * 1024 * 1024]
+    return __import__("json").loads(raw or b"{}")
+
+
+def _replay(cmd):
+    with app.test_client() as c:
+        c.open(cmd["path"], method=cmd["method"], json=cmd.get("json"), headers={"X-Internal": relay.INTERNAL})
+
+
+@app.get("/relay/commands")
+def relay_commands():
+    if not relay.RELAY_MODE or not relay.token_ok(request.headers.get("Authorization")):
+        return jsonify(error="no"), 401
+    return jsonify(items=relay.pending(int(request.args.get("after", 0) or 0)))
+
+
+@app.post("/relay/ack")
+def relay_ack():
+    if not relay.RELAY_MODE or not relay.token_ok(request.headers.get("Authorization")):
+        return jsonify(error="no"), 401
+    relay.ack(int(_relay_body().get("upto") or 0))
+    return jsonify(ok=True)
+
+
+@app.post("/relay/snapshot")
+def relay_snapshot():
+    if not relay.RELAY_MODE or not relay.token_ok(request.headers.get("Authorization")):
+        return jsonify(error="no"), 401
+    return jsonify(ok=True, files=relay.receive(_relay_body(), _replay))
+
+
+@app.get("/api/relay")
+def relay_info():
+    if relay.RELAY_MODE:
+        return jsonify(relay.status())
+    return jsonify(mode="laptop", configured=bool(relay.RELAY_URL), url=relay.RELAY_URL, **relay.LAPTOP)
 
 
 _LINK = {"t": 0, "url": ""}
@@ -476,6 +555,11 @@ def status():
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "5055"))
+    if relay.RELAY_MODE:
+        print(f"Always-on link (relay) listening on port {port}.")
+        app.run(host="0.0.0.0", port=port, threaded=True)
+        raise SystemExit
+    relay.start_laptop_sync(app, log=lambda m: get_worker().log(m))
     if PHONE_ACCESS:
         print("\n📱 Phone access is ON (password required). On your phone open:")
         if anywhere_link(port):

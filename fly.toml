@@ -1,0 +1,18 @@
+# Fly.io settings for the always-on link. Change "app" to a name of your own (letters, numbers, dashes).
+app = "CHANGE-ME-jobbot-link"
+primary_region = "syd"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"   # sleeps when nobody uses it (cheaper); wakes in a few seconds
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[mounts]]
+  source = "jobbot_data"
+  destination = "/app/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
