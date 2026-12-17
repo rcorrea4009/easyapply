@@ -8,8 +8,11 @@ import traceback
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import answerer, formfill, store, seek, linkedin, tailor
-from .common import applied_date, google_signed_in, submit_external, wait_for_human
+from . import answerer, common, direct, formfill, inbox, learner, orchestrator as orch, screener, store, seek, linkedin, tailor, verifier
+from .common import (GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in,
+                     submit_external, wait_for_human)
+
+MODULES = {"seek": seek, "linkedin": linkedin, "direct": direct}
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "browser_profile"
 
@@ -675,13 +678,68 @@ class Worker:
             learner.record_route(site, clicks)
 
         store.update_job(job_id, **fields)
+        self._tidy_tabs()
+        orch.event(job_id, "orchestrator", status, "; ".join(unanswered[:3]), error_class=cls, site=site,
+                   autopilot=job.get("autopilot"))
         if unanswered:
             self.log("  needs your answer: " + "; ".join(unanswered[:6]))
         self.log(f"   status: {status}")
+        if status == "ready_for_review":
+            self._verify(job_id, final_page, fill_log, site, auto=(bool(s.get("auto_submit")) or bool(s.get("autopilot")))
+                         and not job.get("submit_uncertain"))
+
+    def _tidy_tabs(self):
+        """Close the tabs a job left behind (company sites, pop-ups) — keep one, plus forms waiting for your OK."""
+        keep = set(self.review_pages.values())
+        try:
+            pages = self._ctx.pages if self._ctx is not None else []
+        except Exception:
+            return
+        for pg in pages[1:]:
+            if pg not in keep:
+                try:
+                    pg.close()
+                except Exception:
+                    pass
+
+    def _verify(self, job_id, page, fill_log, site, auto):
+        """Verifier: check the filled form; send it only if every check passes and the site is trusted."""
+        job = next((j for j in store.get_jobs() if j["id"] == job_id), None) or {}
+        self.busy = f"Checking: {job.get('title', '')}"
+        v = verifier.check(page, job, fill_log, use_claude=auto, log=self.log)
+        if auto and v["ok"] and not verifier.trusted(site):
+            v["ok"] = False
+            v["reasons"].append(f"New site for the bot ({site}): its first {verifier.PROBATION} applications wait for you "
+                                f"({verifier.trust(site)} approved so far)")
+        for r in v["reasons"]:
+            self.log("  ✋ hold: " + r)
+        if v["ok"] and not v["reasons"]:
+            self.log("  ✓ all checks passed: " + "; ".join(v["passed"]))
+        store.update_job(job_id, verify=v)
+        orch.event(job_id, "verifier", "submit" if (auto and v["ok"]) else "hold", "; ".join(v["reasons"])[:300])
+        if auto and v["ok"]:
+            self._submit(job_id, auto=True)
 
 
-    def _submit(self, job_id):
-        """You pressed Submit on the website: press it on the filled-in form."""
+    _FILL_RX = re.compile(r"^\s+(Claude answered: )?(?!company site|needs your|status|found |ticked|account|"
+                          r"SEEK|LinkedIn)(.+?) -> (.+)$")
+
+    def _capture(self, fill_log):
+        """A log function that also keeps every "question -> answer" line for the Verifier."""
+        def log(msg):
+            m = self._FILL_RX.match(msg or "")
+            if m:
+                if m.group(2).startswith("uploaded "):   # "uploaded resume -> Resume/CV*"
+                    fill_log.append({"field": m.group(3).strip(), "value": m.group(2)[9:].strip(), "source": "upload"})
+                else:
+                    fill_log.append({"field": m.group(2).strip(), "value": m.group(3).strip(),
+                                     "source": "claude" if m.group(1) else "rules"})
+            self.log(msg)
+        return log
+
+    def _submit(self, job_id, auto=False):
+        """Press Submit on the filled-in form: you pressed Submit on the website (auto=False),
+        or the Verifier approved it in Autopilot (auto=True)."""
         job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
         if not job:
             return
