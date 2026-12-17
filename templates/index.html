@@ -283,6 +283,7 @@ EMAIL_APP_PASSWORD=the 16 letters</pre>
 <div id="modal" style="display:none;position:fixed;inset:0;background:rgba(15,21,34,.45);z-index:9;overflow:auto">
   <div class="card" style="max-width:820px;margin:40px auto">
     <div class="row"><h2 id="m-title" style="margin:0">CV &amp; cover letter</h2><button class="btn small" style="margin-left:auto" onclick="$('#modal').style.display='none'">Close</button></div>
+    <p id="m-match"></p>
     <p class="muted" id="m-notes" style="white-space:pre-wrap"></p>
     <div class="row" id="m-files"></div>
     <h2 style="margin-top:14px">Cover letter (you can edit it)</h2>
@@ -652,6 +653,12 @@ async function openDocs(id) {
   if (!d.ready) return writeDocs(id);
   $('#m-title').textContent = `${j.title} — ${j.company}`;
   $('#m-notes').textContent = d.match_notes || '';
+  const mt = d.match;
+  $('#m-match').innerHTML = mt && mt.have
+    ? `<b>Match:</b> the CV shows <b>${mt.shown} of ${mt.have}</b> things this ad asks for that you have` +
+      (mt.missing_must_haves && mt.missing_must_haves.length
+        ? `<br><span class="muted">The ad also wants (not in your CV, so not claimed): ${esc(mt.missing_must_haves.join(', '))}</span>` : '')
+    : '';
   $('#m-files').innerHTML = d.files.map(f => `<a class="btn small" target="_blank" href="/files/${encodeURIComponent(id)}/${encodeURIComponent(f)}">Open ${esc(f.replace(/_/g,' '))}</a>`).join('');
   $('#m-letter').value = d.cover_letter; $('#modal').style.display = 'block';
 }

@@ -275,9 +275,22 @@ class Worker:
         profile = store.get_profile()
         if not force and job.get("docs_ready"):
             d = tailor.load(job["id"])
+            # A rejection taught something new (or you approved a writing rule) since these were written, and
+            # they haven't been sent or edited by you: write them again with what was learned.
+            stale = (d and d.get("stamp") != tailor.stamp() and not d.get("edited") and tailor.available()
+                     and job.get("status") not in ("applied", "submitting"))
+            if d and stale:
+                self.log("  rewriting the CV for this job with what recent replies taught…")
+                try:
+                    return self._write_docs(job, profile)
+                except Exception as e:
+                    self.log(f"  couldn't rewrite it ({str(e)[:120]}) — using the version written earlier")
             if d:
                 cv, cl = tailor.render(self._pdf_browser(), job, d, profile)
                 return cv, cl, d["cover_letter"]
+        return self._write_docs(job, profile)
+
+    def _write_docs(self, job, profile):
         self.busy = f"Writing CV & letter: {job['title']}"
         desc = self._description(job)
         if desc is None:
@@ -288,7 +301,7 @@ class Worker:
                     "\n".join(f"- {m}" for m in musts)
         data = tailor.write_documents(job, desc, profile, log=self.log)
         cv, cl = tailor.render(self._pdf_browser(), job, data, profile)
-        store.update_job(job["id"], docs_ready=True, match_notes=data.get("match_notes", ""))
+        store.update_job(job["id"], docs_ready=True, match_notes=data.get("match_notes", ""), match=data.get("match"))
         self.log(f"  ✓ tailored CV and cover letter saved ({cv.parent})")
         return cv, cl, data["cover_letter"]
 

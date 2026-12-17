@@ -32,6 +32,16 @@ When **Search & location → "Write a new CV and cover letter for every job"** i
 Click **View CV & letter** on a job to read them, see notes on how well you match, edit the letter, or ask for a fresh version.
 This needs `ANTHROPIC_API_KEY` in `.env` (from console.anthropic.com). Each job costs a few cents.
 
+
+How each CV is checked before it's used (up to 3 drafts):
+- **True:** every employer, title, date, skill and number must be in your real CV, or the standard CV is sent instead.
+- **Matches the ad:** the writer lists what the ad asks for and where your CV shows it; anything you have that the
+  draft doesn't make visible (in the ad's own words) is sent back. The review window shows "the CV shows 7 of 8…".
+- **Sounds like you:** no stock phrases, no "Spearheaded… resulting in…" bullets all the same shape and length,
+  no soft-skill lists, Australian/NZ spelling. Your real CV is the style guide.
+- **Learns from rejections:** each decline email adds lessons for that kind of role; CVs not sent yet are rewritten
+  with them (never ones you edited yourself).
+
 ## Notes
 - `.env` and `data/` are on your computer only. They are git-ignored.
 - LinkedIn's rules forbid automated tools, and too many bot applications can get your account restricted. Keep the daily limit modest (default 25).

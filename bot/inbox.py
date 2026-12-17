@@ -296,7 +296,10 @@ Most rejections give no reason, so treat everything you say as a likely explanat
 Return:
 - cv_lessons: 0-3 short, general instructions for writing future CVs for SIMILAR roles, about things the real CV
   genuinely shows that the sent CV under-sold or buried (e.g. "For QA roles, put the Playwright regression suite
-  in the summary"). Never suggest claiming anything the real CV doesn't show.
+  in the summary"). Compare the ad's requirements with the CV that was sent, line by line: which requirements the
+  applicant meets but the sent CV showed weakly, late, or in different words than the ad used; whether the most
+  relevant role or project was buried; whether the summary spoke to this kind of job. Each lesson must be
+  something a writer can act on next time. Never suggest claiming anything the real CV doesn't show.
 - skill_gaps: 0-3 requirements in the ad that the real CV doesn't show (e.g. "ISTQB certification",
   "performance testing with JMeter"). These are for the applicant to know about; they are never added to a CV.
 - role_pattern: 2-5 words naming the kind of role (e.g. "graduate QA tester")."""
@@ -343,6 +346,8 @@ def learn_from_decline(job_id, log=print):
         import anthropic
         ask = (f"<job_ad>\n{o.get('title')} at {o.get('company')}\n\n{ad[:12000]}\n</job_ad>\n\n"
                + (f"<cv_that_was_sent>\n{json.dumps(sent.get('cv'), ensure_ascii=False)[:8000]}\n</cv_that_was_sent>\n\n"
+                  + (f"<writer_requirement_map>\n{json.dumps(sent.get('requirements'), ensure_ascii=False)[:4000]}\n"
+                     "</writer_requirement_map>\n\n" if sent.get("requirements") else "")
                   if sent else "<cv_that_was_sent>The applicant's standard CV (below) was sent.</cv_that_was_sent>\n\n")
                + f"<reason_employer_gave>{o.get('reason_given') or 'none given'}</reason_employer_gave>")
         msg = anthropic.Anthropic().messages.create(

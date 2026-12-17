@@ -25,7 +25,22 @@ CLICHES = [
     r"\bi am confident that\b", r"\bperfect fit\b", r"\bideal candidate\b", r"\bwhole-heartedly\b",
     r"\bto whom it may concern\b", r"\bthank you for considering\b", r"\bplease find attached\b",
     r"—",  # em dash is a strong AI tell
+    r"\butili[sz]", r"\bstreamlin", r"\bfoster", r"\borchestrat", r"\bchampion", r"\bpivotal\b", r"\binstrumental\b",
+    r"\bhoned\b", r"\bmultifaceted\b", r"\bkeen eye\b", r"\bself-starter\b", r"\bhighly motivated\b",
+    r"\bhard-?working\b", r"\bhit the ground running\b", r"\bvaluable asset\b", r"\bmake a (meaningful|real) (impact|difference)\b",
+    r"\balign(s|ed)? (perfectly |closely )?with my\b", r"\bi came across\b", r"\bcaught my (eye|attention)\b",
+    r"\bi am writing to\b", r"\bi would welcome the opportunity\b", r"\bcontribute to your (team|organi[sz]ation)\b",
+    r"\bjourney\b", r"\bin conclusion\b", r"\bexcellent communication skills\b", r"\bstrong foundation\b",
+    r"\bwide range of\b", r"\beager to\b", r"\bpioneer", r"\bbolster", r"\brevolutioni[sz]", r"\bcultivat",
 ]
+
+# Bullet openers that real people rarely use but generated CVs use constantly.
+ROBOT_OPENERS = {"spearheaded", "orchestrated", "championed", "pioneered", "fostered", "cultivated", "bolstered",
+                 "leveraged", "utilised", "utilized", "streamlined", "honed", "navigated", "revolutionised",
+                 "revolutionized", "elevated", "empowered", "harnessed", "showcased", "ensured"}
+SOFT_SKILLS = {"communication", "teamwork", "team work", "problem solving", "problem-solving", "time management",
+               "attention to detail", "work ethic", "adaptability", "interpersonal skills", "critical thinking",
+               "collaboration", "self-motivated", "multitasking", "organisational skills", "organizational skills"}
 
 SYSTEM = """You write job applications for one real person. You get their real CV and one job ad.
 You produce a CV tailored to that ad and a cover letter, as JSON.
@@ -38,6 +53,23 @@ Facts:
   so the parts that match the ad are easy to find. Keep the dates and titles exactly as given.
 - Use the ad's own words for skills where the CV genuinely shows that skill (it helps with
   applicant-tracking systems), but don't keyword-stuff.
+
+Matching the ad (do this first, in "requirements"):
+- List what the ad asks for: every must-have and the main nice-to-haves (6-14 items).
+- For each: ad_words = the exact words/phrases the ad uses for it (what a recruiter or an applicant-tracking
+  system will look for); evidence = where the real CV shows it (short quote or paraphrase), or "" if it doesn't.
+- Then write the CV so every requirement that HAS evidence is easy to see: in the summary, the skills line or a
+  bullet, using the ad's words for it. Put the strongest matches first. Requirements without evidence stay out.
+
+Write it the way the applicant would (it must not read as generated):
+- Their real CV is your style guide: keep their way of describing their work, their level of formality and
+  their own phrases wherever they still fit. Change what's needed for this job, not everything.
+- Vary the bullets the way people really write: different lengths, different verbs, not every bullet ending in a
+  result. No repeating patterns like "..., resulting in ..." or "..., ensuring ...". Plain verbs (built, ran,
+  fixed, wrote, tested, set up, looked after, trained) over grand ones (spearheaded, orchestrated, leveraged).
+- Skills: up to 12, concrete (tools, methods, domains), in the ad's wording where true. No soft-skill lists
+  ("communication", "teamwork", "attention to detail"): show those through bullets instead.
+- The summary starts with what they are/do (e.g. "Junior tester with..."), not with adjectives about themselves.
 
 CV:
 - One to two pages. A 2-3 sentence summary written for this role, in first person without "I"
@@ -70,6 +102,8 @@ def _obj(props):
 
 
 SCHEMA = _obj({
+    "requirements": {"type": "array", "items": _obj({
+        "requirement": _STR, "must_have": {"type": "boolean"}, "ad_words": _STRS, "evidence": _STR})},
     "cv": _obj({
         "headline": _STR,
         "summary": _STR,
@@ -136,18 +170,120 @@ def _call(client, content):
     return json.loads(text)
 
 
-def _learned():
-    """Writing rules you approved, and lessons from declined applications."""
+WRITER_VERSION = 2   # bump when the writing rules change, so unsent documents are rewritten
+
+
+def _lessons():
     from . import learner, store
     rules = learner.style_rules()
-    lessons = store._read("lessons.json", {}).get("cv_lessons") or []
+    lessons = sorted(store._read("lessons.json", {}).get("cv_lessons") or [],
+                     key=lambda x: (x.get("count", 1), x.get("last", "")), reverse=True)[:12]
+    return rules, lessons
+
+
+def stamp():
+    """Changes whenever you approve a writing rule or a rejection teaches a new lesson."""
+    import hashlib
+    rules, lessons = _lessons()
+    return hashlib.sha1(json.dumps([WRITER_VERSION, rules, [x.get("text") for x in lessons]]).encode()).hexdigest()[:12]
+
+
+def _learned():
+    """Writing rules you approved, and lessons from declined applications."""
+    rules, lessons = _lessons()
     out = ""
     if rules:
         out += "<applicant_style_rules>\n" + "\n".join(f"- {r}" for r in rules) + "\n</applicant_style_rules>\n\n"
     if lessons:
-        out += ("<lessons_from_declined_applications>\nEmphasis that would have helped in similar roles. Apply only "
-                "where the CV genuinely supports it; never add anything the CV doesn't show:\n"
-                + "\n".join(f"- {x.get('text')}" for x in lessons[-10:]) + "\n</lessons_from_declined_applications>\n\n")
+        def line(x):
+            seen = f", seen {x['count']}x" if x.get("count", 1) > 1 else ""
+            return f"- {x.get('text')} (from rejections for {x.get('role') or 'similar'} roles{seen})"
+        out += ("<lessons_from_rejections>\nWhat earlier CVs under-sold, worked out from rejection emails. Apply the "
+                "ones for roles like this job (most repeated first). They change emphasis and wording only: never "
+                "add anything the CV doesn't show.\n" + "\n".join(line(x) for x in lessons)
+                + "\n</lessons_from_rejections>\n\n")
+    return out
+
+
+# ── quality checks: does it match the ad, and does it read like a person wrote it ──
+def _n(t):
+    return " " + re.sub(r"[^a-z0-9+#]+", " ", str(t).lower()).strip() + " "
+
+
+def _cv_text(data):
+    cv = data.get("cv") or {}
+    return " ".join([cv.get("headline", ""), cv.get("summary", ""), " ".join(cv.get("skills") or [])]
+                    + [b for e in cv.get("experience") or [] for b in e.get("bullets") or []]
+                    + [i for x in cv.get("extra_sections") or [] for i in x.get("items") or []])
+
+
+def coverage(data):
+    """Requirements the applicant HAS (per their real CV) but the tailored CV doesn't make visible,
+    and ad words repeated so often it looks stuffed. Also the match score shown to you."""
+    text = _n(_cv_text(data))
+    reqs = data.get("requirements") or []
+    have = [r for r in reqs if (r.get("evidence") or "").strip()]
+    gaps, shown = [], 0
+    for r in have:
+        words = [w for w in r.get("ad_words") or [] if w.strip()] or [r.get("requirement", "")]
+        if any(_n(w).strip() and _n(w) in text for w in words):
+            shown += 1
+        else:
+            gaps.append(f"“{r.get('requirement')}” (your CV shows it: {r.get('evidence')[:90]}) isn't visible; "
+                        f"the ad calls it: {', '.join(words[:3])}")
+    stuffed = sorted({w for r in reqs for w in r.get("ad_words") or []
+                      if len(w) > 2 and text.count(_n(w)) >= 5})
+    missing = [r.get("requirement") for r in reqs if r.get("must_have") and not (r.get("evidence") or "").strip()]
+    return {"shown": shown, "have": len(have), "total": len(reqs), "gaps": gaps,
+            "stuffed": [f"“{w}” appears 5+ times, which looks keyword-stuffed" for w in stuffed],
+            "missing_must_haves": missing}
+
+
+_RESULT_TAIL = re.compile(r",\s*(resulting in|ensuring|leading to|which (led|resulted)|thereby|contributing to)\b", re.I)
+_US_IZE = re.compile(r"\b(?!(?:size|prize|seize|citizen))\w{3,}iz(e|ed|es|ing|ation)\b", re.I)
+
+
+def robot_signs(data, description=""):
+    """Patterns that make a CV or letter look machine-made, beyond single stock phrases."""
+    cv = data.get("cv") or {}
+    bullets = [b.strip() for e in cv.get("experience") or [] for b in e.get("bullets") or [] if b.strip()]
+    out = []
+    if bullets:
+        firsts = [re.sub(r"[^a-z]", "", b.split()[0].lower()) for b in bullets]
+        for w in sorted(set(firsts)):
+            if firsts.count(w) >= max(3, len(bullets) // 4 + 1):
+                out.append(f"{firsts.count(w)} bullets start with “{w}”: vary the verbs")
+        grand = sorted({w for w in firsts if w in ROBOT_OPENERS})
+        if grand:
+            out.append("bullets open with words people rarely use about themselves: " + ", ".join(grand))
+        tails = sum(bool(_RESULT_TAIL.search(b)) for b in bullets)
+        if tails >= 3:
+            out.append(f"{tails} bullets use the same “..., resulting in / ensuring ...” shape")
+        if len(bullets) >= 8:
+            lens = [len(b.split()) for b in bullets]
+            mean = sum(lens) / len(lens)
+            sd = (sum((x - mean) ** 2 for x in lens) / len(lens)) ** .5
+            if mean and sd / mean < 0.18:
+                out.append("every bullet is about the same length: real CVs mix short and longer ones")
+    for e in cv.get("experience") or []:
+        if len(e.get("bullets") or []) > 7:
+            out.append(f"{len(e['bullets'])} bullets for {e.get('title')}: keep it to the ones that matter for this job")
+    soft = [x for x in cv.get("skills") or [] if x.strip().lower() in SOFT_SKILLS]
+    if len(soft) >= 2:
+        out.append("skills list has soft skills (" + ", ".join(soft) + "): show them in bullets instead")
+    if len(cv.get("skills") or []) > 14:
+        out.append(f"{len(cv['skills'])} skills listed: keep the 12 most relevant")
+    if re.match(r"\s*(highly|results|motivated|dedicated|passionate|enthusiastic|dynamic|driven|hard-?working|"
+                r"detail|ambitious|innovative)", cv.get("summary", ""), re.I):
+        out.append("the summary opens with adjectives about yourself: start with what you do")
+    letter = data.get("cover_letter", "")
+    joiners = len(re.findall(r"(^|[.!?]\s+)(furthermore|moreover|additionally|in addition)\b", letter, re.I | re.M))
+    if joiners >= 2:
+        out.append("the letter links sentences with “Furthermore/Moreover/Additionally”: write it the way you'd talk")
+    if not _US_IZE.search(description or ""):
+        us = sorted({m.group(0).lower() for m in _US_IZE.finditer(_cv_text(data) + " " + letter)})
+        if us:
+            out.append("American spelling (" + ", ".join(us[:5]) + "): use Australian/NZ spelling (-ise)")
     return out
 
 
@@ -169,28 +305,18 @@ def write_documents(job, description, profile, log=print):
            + _learned()
            + "Write the tailored CV and cover letter for this job.")
     client = anthropic.Anthropic()
-    log(f"  writing tailored CV + cover letter with Claude…")
+    log("  writing tailored CV + cover letter with Claude…")
     data = _call(client, cv_blocks + [{"type": "text", "text": ask}])
 
-    # Humaniser pass: one rewrite if stock phrases slipped in.
-    hits = cliche_hits(data["cover_letter"] + " " + data["cv"]["summary"] + " "
-                       + " ".join(b for e in data["cv"]["experience"] for b in e["bullets"]))
-    if hits:
-        log(f"  rewording to sound more natural (removing: {', '.join(hits)})")
-        fix = (ask + "\n\nHere is your previous draft:\n" + json.dumps(data)
-               + "\n\nIt uses these stock phrases or characters: " + ", ".join(repr(h) for h in hits)
-               + ". Rewrite it so none of them appear, keeping every fact the same. "
-                 "Read the cover letter aloud in your head: it should sound like a real person.")
-        data = _call(client, cv_blocks + [{"type": "text", "text": fix}])
-
-    # Writing Critic: every claim must come from your real CV. Up to 2 rewrites, else don't use it.
+    # Up to 3 drafts. Each draft is checked for: facts not in your real CV (must be fixed, or the standard
+    # documents are used), requirements you have that the CV doesn't show, and signs it was machine-written.
     from . import critic
     for attempt in range(3):
-        problems = critic.code_check(data, profile, description)
+        truth = critic.code_check(data, profile, description)
         err = None
         for _ in range(2):
             try:
-                problems += critic.claude_check(client, cv_blocks, data, profile, MODEL)
+                truth += critic.claude_check(client, cv_blocks, data, profile, MODEL)
                 err = None
                 break
             except Exception as e:   # e.g. overloaded: try once more
@@ -198,20 +324,43 @@ def write_documents(job, description, profile, log=print):
         if err is not None:
             raise RuntimeError(f"the truth check couldn't run ({err.__class__.__name__}), so the tailored "
                                "documents weren't used")
-        if not problems:
-            log("  ✓ truth check passed: everything in the new CV and letter is in your real CV")
-            data["critic"] = {"result": "pass", "rewrites": attempt}
-            return data
+        cov = coverage(data)
+        human = [f"stock phrase “{h}”" for h in cliche_hits(data["cover_letter"] + " " + _cv_text(data))] \
+            + robot_signs(data, description)
+        style = cov["gaps"] + cov["stuffed"] + human
+        if not truth and not style:
+            log(f"  ✓ checks passed: facts all from your CV · shows {cov['shown']}/{cov['have']} of the ad's "
+                "requirements you have · reads like you wrote it")
+            break
         if attempt == 2:
-            raise RuntimeError("the tailored CV still claimed things your CV doesn't show ("
-                               + "; ".join(problems[:3])[:300] + "), so it wasn't used")
-        log("  fixing claims your CV doesn't support: " + "; ".join(problems[:4])[:300])
-        fix = (ask + "\n\nHere is your previous draft:\n" + json.dumps(data)
-               + "\n\nA fact-checker compared it with the real CV and found these problems:\n"
-               + "\n".join(f"- {p}" for p in problems)
-               + "\n\nRewrite it so every claim is supported by the CV: remove or correct each problem. "
-                 "Keep everything else, and keep it sounding natural with none of the banned phrases.")
+            break
+        if truth:
+            log("  fixing claims your CV doesn't support: " + "; ".join(truth[:3])[:250])
+        if cov["gaps"] or cov["stuffed"]:
+            log(f"  making more of your matching experience visible ({len(cov['gaps'])} requirement(s))")
+        if human:
+            log("  making it sound more like you: " + "; ".join(human[:3])[:250])
+        fix = (ask + "\n\nHere is your previous draft:\n" + json.dumps(data, ensure_ascii=False)
+               + "\n\nFix these, then return the whole thing again:\n"
+               + ("\nFACTS the real CV doesn't support (remove or correct; this matters most):\n"
+                  + "\n".join(f"- {p}" for p in truth) if truth else "")
+               + ("\nREQUIREMENTS the applicant meets that the CV doesn't make visible (work each in, with the "
+                  "ad's wording, only as far as the real CV supports):\n" + "\n".join(f"- {p}" for p in cov["gaps"] + cov["stuffed"])
+                  if cov["gaps"] or cov["stuffed"] else "")
+               + ("\nREADS AS MACHINE-WRITTEN (rewrite those parts the way the applicant writes in their real CV):\n"
+                  + "\n".join(f"- {p}" for p in human) if human else "")
+               + "\n\nKeep every fact true to the real CV and keep everything that was already good.")
         data = _call(client, cv_blocks + [{"type": "text", "text": fix}])
+
+    if truth:
+        raise RuntimeError("the tailored CV still claimed things your CV doesn't show ("
+                           + "; ".join(truth[:3])[:300] + "), so it wasn't used")
+    if style:
+        log("  (left as is after 3 drafts: " + "; ".join(style[:3])[:250] + ")")
+    data["critic"] = {"result": "pass", "rewrites": attempt}
+    data["match"] = {k: cov[k] for k in ("shown", "have", "total", "missing_must_haves")}
+    data["quality_notes"] = style
+    data["stamp"] = stamp()
     return data
 
 

@@ -370,12 +370,14 @@ def docs(job_id):
         from bot import learner
         new = (request.json or {}).get("cover_letter", d["cover_letter"])
         learner.record_edit(job_id, d["cover_letter"], new)   # your edits teach the writer (with your OK)
+        if new.strip() != d["cover_letter"].strip():
+            d["edited"] = True   # your own words: never rewritten automatically
         d["cover_letter"] = new
         get_worker().submit("learn_style")
         (folder / "documents.json").write_text(__import__("json").dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
         get_worker().submit("rerender", job_id=job_id)
     files = sorted(p.name for p in folder.glob("*.pdf"))
-    return jsonify(ready=True, cover_letter=d["cover_letter"], match_notes=d.get("match_notes", ""),
+    return jsonify(ready=True, cover_letter=d["cover_letter"], match_notes=d.get("match_notes", ""), match=d.get("match"),
                    files=files, folder=str(folder))
 
 
