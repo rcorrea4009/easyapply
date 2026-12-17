@@ -8,7 +8,7 @@ import traceback
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import answerer, common, direct, formfill, inbox, learner, orchestrator as orch, screener, store, seek, linkedin, tailor, verifier
+from . import answerer, common, direct, formfill, inbox, jobfilter, learner, orchestrator as orch, screener, store, seek, linkedin, tailor, verifier
 from .common import (GOOGLE_NEEDED, GOOGLE_PASSWORD, applied_date, connection_check, google_signed_in,
                      submit_external, wait_for_human)
 
@@ -551,7 +551,7 @@ class Worker:
             self.log("Add job keywords in Settings first.")
             return
         locations = [l.strip() for l in s["locations"] if l.strip()] or [""]
-        total = 0
+        total = dropped = 0
         for portal in ("seek", "linkedin"):
             if not s["portals"].get(portal):
                 continue
@@ -584,8 +584,11 @@ class Worker:
                         self.log(f"✖ {portal} search for '{kw}' in '{loc}' failed: "
                                  f"{str(e).splitlines()[0][:160]} — moving on.")
                         continue
-                    total += store.upsert_jobs(jobs)
-        self.log(f"Search finished — {total} new jobs added.")
+                    kept = [j for j in jobs if jobfilter.check(j.get("title"), s["keywords"])[0]]
+                    dropped += len(jobs) - len(kept)
+                    total += store.upsert_jobs(kept)
+        self.log(f"Search finished — {total} new jobs added"
+                 + (f" ({dropped} left out: wrong level or field for '{s['keywords']}')." if dropped else "."))
 
     def _apply(self, job_id, submit_now=False):
         job = next((j for j in store.get_jobs() if j["id"] == job_id), None)
