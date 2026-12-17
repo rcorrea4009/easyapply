@@ -360,22 +360,60 @@ class Worker:
         self.review_pages.clear()
         self._visible = visible
 
+    def _chrome_exe(self):
+        """The Chrome the bot's browser uses, so a normal window can open the same profile."""
+        if os.getenv("CHROME_PATH"):
+            return os.getenv("CHROME_PATH")
+        for base in (os.getenv("ProgramFiles"), os.getenv("ProgramFiles(x86)"), os.getenv("LOCALAPPDATA")):
+            if base and (Path(base) / "Google/Chrome/Application/chrome.exe").exists():
+                return str(Path(base) / "Google/Chrome/Application/chrome.exe")
+        for c in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"):
+            if Path(c).exists():
+                return c
+        self._context()   # starts Playwright; falls back to its own Chromium
+        return self._pw.chromium.executable_path
+
     def _google_login(self):
-        """Open a visible window for you to sign in to Google once, so sites with "Sign in with Google" just work.
-        You type your Google password yourself; the bot never sees it."""
-        self.busy = "Waiting for you to sign in to Google"
+        """Sign in to Google once, so sites with "Sign in with Google" just work. Google refuses sign-in inside a
+        browser the bot controls ("This browser or app may not be secure"), so this opens a NORMAL Chrome window
+        on the bot's own profile. You type your password there; the bot never sees it."""
+        import subprocess
+        self.busy = "Waiting for you to sign in to Google (in a Chrome window on the laptop)"
         if google_signed_in(self._context()):
             self.log("Google: the bot's browser is already signed in to Google ✓")
             return
-        self.log("Google: opening a Chrome window — sign in to your Google account there.")
-        self._restart_browser(visible=True)
-        page = self._page()
-        page.goto("https://accounts.google.com/", wait_until="domcontentloaded")
-        ok = wait_for_human(page, lambda: google_signed_in(page.context), self.log,
-                            "Sign in to Google in the window that just opened", timeout=600)
-        self._restart_browser(visible=False)   # back to the background
+        exe = self._chrome_exe()
+        self._restart_browser(visible=False)   # free the profile for the normal window
+        self.log("Google: a Chrome window is opening ON THE LAPTOP. Sign in to your Google account there, "
+                 "then CLOSE that window (waiting up to 15 min).")
+        kw = {}
+        if os.name == "nt":   # make sure it shows even when the app runs hidden in the background
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 1
+            kw["startupinfo"] = si
+        try:
+            proc = subprocess.Popen([exe, f"--user-data-dir={PROFILE_DIR}", "--no-first-run",
+                                     "--no-default-browser-check", "--new-window", "https://accounts.google.com/"], **kw)
+            try:
+                proc.wait(timeout=900)
+            except subprocess.TimeoutExpired:
+                self.log("Google: still open after 15 minutes — closing it.")
+                proc.terminate()
+                proc.wait(timeout=30)
+            time.sleep(2)   # let Chrome finish writing the profile
+        except OSError as e:
+            self.log(f"Google: couldn't open Chrome ({e}) — trying the bot's own window instead.")
+            self._restart_browser(visible=True)
+            page = self._page()
+            page.goto("https://accounts.google.com/", wait_until="domcontentloaded")
+            wait_for_human(page, lambda: google_signed_in(page.context), self.log,
+                           "Sign in to Google in the window that just opened", timeout=600)
+            self._restart_browser(visible=False)
+        ok = google_signed_in(self._context())
         self.log("Google: signed in ✓ — sites offering “Sign in with Google” will use it." if ok else
-                 "Google: not signed in, so the bot keeps using email sign-ups.")
+                 "Google: not signed in (the window was closed before signing in?). Press “Sign in to Google” "
+                 "to try again; meanwhile the bot uses email sign-ups.")
 
     def _pass_check(self, url):
         """SEEK sometimes shows "Just a moment… we need to check your connection" instead of the job.

@@ -457,7 +457,15 @@ APP_PASSWORD=a password of 8+ characters (not your SEEK one)</pre>`;
     || '<tr><td colspan="3" class="muted">Nothing yet.</td></tr>';
   return e;
 }
-function testLogin(p) { api('/api/login/'+p, {}); }
+async function testLogin(p) {
+  const r = await api('/api/login/'+p, {});
+  const name = {google:'Google', seek:'SEEK', linkedin:'LinkedIn'}[p] || p;
+  let msg = p === 'google'
+    ? 'A Chrome window will open ON THE LAPTOP (not on this phone). Sign in to Google there, then close that window.'
+    : `Signing in to ${name}. If it needs you, a Chrome window opens on the laptop.`;
+  if (r.busy || r.waiting) msg += `\n\nThe bot is busy right now (${r.busy || 'other tasks'}${r.waiting ? ', ' + r.waiting + ' waiting' : ''}), so this starts when that's done. Watch the log on the Jobs tab.`;
+  alert(msg);
+}
 async function checkInbox() {
   const r = await api('/api/inbox/check', {});
   alert(r.started ? 'Checking your email in the background — refresh this tab in a minute.' : r.why);

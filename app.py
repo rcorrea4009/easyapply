@@ -244,8 +244,10 @@ def company_accounts():
 @app.post("/api/login/<portal>")
 def login(portal):
     load_dotenv(ENV, override=True)
-    get_worker().submit("login", portal=portal)
-    return jsonify(ok=True)
+    w = get_worker()
+    busy, waiting = w.busy, w.q.qsize()
+    w.submit("login", portal=portal)
+    return jsonify(ok=True, busy=busy or "", waiting=waiting)
 
 
 @app.post("/api/search")
