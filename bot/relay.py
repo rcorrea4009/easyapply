@@ -51,11 +51,19 @@ def _cmds():
     return store._read("relay_commands.json", {"next": 1, "items": []})
 
 
-def record(method, path, body):
+def device(user_agent):
+    """'phone', 'tablet' or 'laptop', from the browser's own description of itself."""
+    ua = user_agent or ""
+    if "iPad" in ua or ("Android" in ua and "Mobile" not in ua):
+        return "tablet"
+    return "phone" if re.search(r"iPhone|iPod|Android|Windows Phone|Mobile", ua) else "laptop"
+
+
+def record(method, path, body, device="phone"):
     """A change you made on the always-on link: keep it for the laptop."""
     with _lock:
         c = _cmds()
-        c["items"].append({"id": c["next"], "method": method, "path": path, "json": body,
+        c["items"].append({"id": c["next"], "method": method, "path": path, "json": body, "device": device,
                            "at": datetime.now().isoformat(timespec="seconds")})
         c["next"] += 1
         store._write("relay_commands.json", c)
@@ -177,7 +185,7 @@ def start_laptop_sync(app, log=print):
                         state["done_upto"] = cmd["id"]
                         store._write("relay_state.json", state)
                         LAPTOP["done"] += 1
-                        log(f"From your phone: {cmd['path'].removeprefix('/api/')}"
+                        log(f"From your {cmd.get('device', 'phone')} (always-on link): {cmd['path'].removeprefix('/api/')}"
                             + ("" if r.status_code < 400 else f" (didn't work: {r.status_code})"))
                     cached = {}
                     for path in CACHED:

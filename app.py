@@ -167,7 +167,8 @@ def relay_server():
         if request.files:
             return jsonify(error="Upload files on the laptop."), 400
         if request.headers.get("X-Internal") != relay.INTERNAL:
-            relay.record("POST", request.path, request.get_json(silent=True))
+            relay.record("POST", request.path, request.get_json(silent=True),
+                         relay.device(request.headers.get("User-Agent")))
     return None
 
 

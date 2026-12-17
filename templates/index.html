@@ -33,7 +33,9 @@
   th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { font-size:12px; color:var(--muted); font-weight:600; }
   td a { color:var(--brand); text-decoration:none; }
-  @media (max-width: 700px) {
+  /* narrow screens, and phones held sideways */
+  @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+    .laptop-only { display:none !important; }
     header { padding:10px 12px; flex-wrap:wrap; gap:6px 12px; }
     header .pill { margin-left:0; }
     nav { padding:0 4px; overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; }
@@ -82,6 +84,7 @@
   <h1>Job Auto-Apply</h1>
   <span id="busy" class="pill"></span>
   <span id="today" class="pill"></span>
+  <span id="device" class="pill" style="margin-left:0"></span>
   <a id="signout" href="/logout" class="pill" style="display:none;color:#fff;margin-left:8px">Sign out</a>
 </header>
 <nav>
@@ -98,7 +101,7 @@
   <div class="card">
     <div class="row">
       <button class="btn primary" onclick="findJobs()">Find jobs</button>
-      <button class="btn" onclick="applySelected()">Apply to selected</button>
+      <button class="btn laptop-only" onclick="applySelected()">Apply to selected</button>
       <select id="filter" onchange="renderJobs()" style="width:auto">
         <option value="">All statuses</option><option value="attention">⚠ Needs me</option><option value="new">New</option>
         <option value="ready_for_review">Ready for review</option><option value="needs_input">Needs your input</option>
@@ -303,6 +306,16 @@ const $ = s => document.querySelector(s);
 const _fetch = window.fetch.bind(window);   // signed out (phone access): back to the sign-in page
 window.fetch = (...a) => _fetch(...a).then(r => { if (r.status === 401) location.href = '/login'; return r; });
 const api = (u, body) => fetch(u, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}).then(r => r.json());
+/* Which device is this? Goes by the device itself, not the window size, so a small window on the laptop is still a laptop. */
+const DEVICE = (() => {
+  const ua = navigator.userAgent;
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) || (/Android/.test(ua) && !/Mobile/.test(ua))) return 'tablet';
+  if (/iPhone|iPod|Android|Windows Phone|Mobile/.test(ua) || (navigator.userAgentData || {}).mobile) return 'phone';
+  return 'laptop';
+})();
+const ON_BOT_LAPTOP = DEVICE === 'laptop' && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);   // the laptop the bot runs on
+document.body.dataset.device = DEVICE;
+$('#device').textContent = {phone:'📱 Phone', tablet:'📱 Tablet', laptop:'💻 Laptop'}[DEVICE];
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
@@ -481,8 +494,9 @@ async function testLogin(p) {
   const r = await api('/api/login/'+p, {});
   const name = {google:'Google', seek:'SEEK', linkedin:'LinkedIn'}[p] || p;
   let msg = p === 'google'
-    ? 'A Chrome window will open ON THE LAPTOP (not on this phone). Sign in to Google there, then close that window.'
-    : `Signing in to ${name}. If it needs you, a Chrome window opens on the laptop.`;
+    ? (ON_BOT_LAPTOP ? 'A Chrome window will open. Sign in to Google there, then close that window.'
+      : `A Chrome window will open ON THE LAPTOP the bot runs on (not on this ${DEVICE}). Sign in to Google there, then close that window.`)
+    : `Signing in to ${name}. If it needs you, a Chrome window opens ${ON_BOT_LAPTOP ? 'here' : 'on the laptop the bot runs on'}.`;
   if (r.busy || r.waiting) msg += `\n\nThe bot is busy right now (${r.busy || 'other tasks'}${r.waiting ? ', ' + r.waiting + ' waiting' : ''}), so this starts when that's done. Watch the log on the Jobs tab.`;
   alert(msg);
 }
@@ -587,12 +601,12 @@ function renderJobs() {
             : `<input class="qa-in" data-q="${esc(q)}" placeholder="Type your answer" value="${esc(TYPED[q] || '')}">`}</div>`).join('') +
         `<div class="row" style="margin-top:6px">
            <button class="btn primary small" onclick="saveAnswers('${esc(j.id)}')">Save &amp; try again</button>
-           <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
+           <button class="btn small" onclick="finishMyself('${esc(j.id)}')">${ON_BOT_LAPTOP ? 'Finish it myself' : 'Finish on the laptop'}</button>
            <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open ${j.portal === 'direct' ? 'the site' : 'on ' + PNAME(j)}</a>
          </div><div class="muted">Your answers are saved for future applications too (My details → Extra questions).</div></div>`;
     } else if (['needs_input','error'].includes(j.status)) {
       qs += `<div class="row" style="margin-top:6px">
-           <button class="btn small" onclick="finishMyself('${esc(j.id)}')">Finish it myself</button>
+           <button class="btn small" onclick="finishMyself('${esc(j.id)}')">${ON_BOT_LAPTOP ? 'Finish it myself' : 'Finish on the laptop'}</button>
            <a class="btn small" target="_blank" href="${esc(j.stop_url || j.url)}">Open ${j.portal === 'direct' ? 'the site' : 'on ' + PNAME(j)}</a></div>`;
     }
     if (j.standard_docs && !j.docs_ready)
@@ -656,7 +670,9 @@ async function saveAnswers(id) {
   Object.keys(answers).forEach(q => delete TYPED[q]);
   await loadProfile(); loadJobs();
 }
-async function finishMyself(id) { await api('/api/finish/' + encodeURIComponent(id), {}); }
+async function finishMyself(id) {
+  if (!ON_BOT_LAPTOP && !confirm(`This opens a Chrome window on the laptop the bot runs on, not on this ${DEVICE}. To do it here instead, press Cancel and use the “Open” button.\n\nOpen it on the laptop?`)) return;
+  await api('/api/finish/' + encodeURIComponent(id), {}); }
 
 /* ---------- review & submit ---------- */
 let RID = null;
