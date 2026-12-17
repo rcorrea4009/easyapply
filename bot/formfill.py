@@ -121,7 +121,9 @@ _COLLECT_JS = r"""
     if (f.kind === 'select') {
       f.options = Array.from(el.options).map(o => ({ value: o.value, text: o.text.trim() }));
       const sel = el.options[el.selectedIndex];
-      f.value = (sel && sel.value && !/select|choose|please/i.test(sel.text)) ? sel.value : '';
+      // "Not Specified" (Taleo) / "--" are placeholders too, even though they carry a value like -1000
+      f.value = (sel && sel.value && sel.value !== '-1000' &&
+                 !/select|choose|please|not specified|^\s*-+\s*$|^none selected$/i.test(sel.text)) ? sel.value : '';
     }
     out.push(f);
   }
@@ -169,7 +171,13 @@ def _ctx(profile, job):
     d["full_name"] = f"{profile.get('first_name', '')} {profile.get('last_name', '')}".strip()
     d["job_title"] = (job or {}).get("title", "the advertised")
     d["company"] = (job or {}).get("company", "your company")
+    d["_portal"] = (job or {}).get("portal", "")
     return d
+
+
+def _heard_about(c):
+    """'How did you hear about us?': the job site the job came from."""
+    return {"seek": "Seek", "linkedin": "LinkedIn"}.get(c.get("_portal"), "Job board")
 
 
 _YESNO_Q = re.compile(r"^(are|do|does|have|has|is|will|would|can|did)\b|\b(yes ?/ ?no)\b")
@@ -240,6 +248,9 @@ RULES = [
     (r"post\s*code|postal|zip", "postcode"),
     (r"where are you (located|based)|are you based (near|in)|where do you (currently )?live",
      lambda c: f"I'm based in {c.get('city')}" if c.get("city") else None),
+    (r"place of residence|city of residence|where do you reside",
+     lambda c: ", ".join(x for x in (c.get("city"), c.get("country")) if x) or None),
+    (r"residen(cy|t|tial) (status|type)|residency\b", lambda c: c.get("citizenship") or None),
     (r"country", "country"),
     (r"city|suburb|town|location|where do you live|address", "city"),
     (r"linkedin", "linkedin_url"),
@@ -265,8 +276,12 @@ RULES = [
     (r"criminal|convict(ed|ion)|offen[cs]es?\b", lambda c: c.get("criminal_record") or None),
     (r"years|how (many|much) experience|experience do you have", "years_experience"),
     (r"commute|travel to|comfortable (working|commuting)", lambda c: YES),
-    (r"hear about|how did you find", lambda c: "Seek" if c.get("_portal") == "seek" else "LinkedIn"),
+    (r"hear about|how did you find|come across|where did you (see|find)|source of (application|referral)", _heard_about),
 ]
+
+_PHONE_CODE = re.compile(r"country (phone |calling |dial(l?ing)? )?code|dial(l?ing)? code|calling code|phone code|country prefix")
+# placeholder choices in drop-downs (never an answer)
+_PLACEHOLDER = r"^(select|choose|please|no selection|none selected|not selected|not specified|-+)"
 
 
 _DIAL = {"australia": "61", "new zealand": "64", "united kingdom": "44", "united states": "1", "canada": "1",
@@ -286,18 +301,34 @@ def qkey(q):
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s$%/&'-]", " ", (q or "").lower())).strip()
 
 
+def _as_dial(answer, country):
+    """'+64' / '64' -> 'New Zealand (+64)', so search drop-downs (which list countries) can find it."""
+    m = re.fullmatch(r"\s*\+?\s*(\d{1,4})\s*", answer or "")
+    if not m:
+        return answer
+    code = m.group(1)
+    if _DIAL.get((country or "").strip().lower()) == code:
+        return dial_code(country)
+    name = next((k for k, v in _DIAL.items() if v == code), None)
+    return f"{name.title()} (+{code})" if name else answer
+
+
 def answer_for(label, profile, job=None):
     """Return the answer string for a question label, or None if we don't know."""
     ctx = _ctx(profile, job)
     low = (label or "").lower()
     ctx["_label"] = low
     qk = qkey(low)
+    best = None   # the most specific saved answer wins ("Country Phone Code" over "Country")
     for item in profile.get("custom_answers") or []:
         m = qkey(item.get("match") or "")
         if re.search(r"pass ?word|passcode|\bpin\b", m):
             continue  # saved passwords are never typed into question boxes (or logged)
-        if m and m in qk:
-            return _fmt(item.get("answer", ""), ctx)
+        if m and m in qk and (best is None or len(m) > best[0]):
+            best = (len(m), item)
+    if best:
+        ans = _fmt(best[1].get("answer", ""), ctx)
+        return _as_dial(ans, profile.get("country")) if _PHONE_CODE.search(low) else ans
     for pat, key in RULES:
         if re.search(pat, low):
             if key is None:
@@ -319,7 +350,7 @@ def pick_option(options, answer):
         return None
     a = answer.strip().lower()
     texts = [(o, (o.get("text") or "").strip().lower()) for o in options]
-    texts = [(o, t) for o, t in texts if t and not re.match(r"^(select|choose|please|no selection|none selected|not selected|-+)", t)]
+    texts = [(o, t) for o, t in texts if t and not re.match(_PLACEHOLDER, t)]
     for o, t in texts:
         if t == a:
             return o
@@ -383,7 +414,7 @@ SEEN_OPTIONS = {}
 
 def _remember_options(question, texts):
     texts = [t for t in dict.fromkeys(t.strip() for t in texts)
-             if t and not re.match(r"^(select|choose|please|no selection|none selected|not selected|-+)", t, re.I)]
+             if t and not re.match(_PLACEHOLDER, t, re.I)]
     if texts:
         SEEN_OPTIONS[question] = texts[:60]
 
@@ -398,6 +429,34 @@ def _peek_dropdown(page, box):
         return texts
     except Exception:
         return []
+
+
+# second-level choices, best first, for lists like Workday's "How did you hear about us?" › "Job Sites" › …
+_SUB_PREFER = [r"\bseek\b", r"job ?(board|site)s?", r"online|internet|website", r"other"]
+
+
+def _pick_sub_option(page, before, answer):
+    """Workday opens a second list after some choices (e.g. "Job Sites" › "SEEK"). Pick from it, or return None."""
+    try:
+        opts = page.locator(_OPTION_SEL)
+        texts = [t.strip() for t in opts.all_inner_texts()[:50]]
+    except Exception:
+        return None
+    if not texts or set(texts) <= set(before):
+        return None   # no new list (a tick-list stays open with the same choices): nothing to do
+    choices = [(i, t) for i, t in enumerate(texts) if t and not re.match(_PLACEHOLDER, t, re.I)]
+    a = (answer or "").lower()
+    pick = next(((i, t) for i, t in choices if t.lower() == a), None)
+    for pat in _SUB_PREFER[:1] + [re.escape(a)] * bool(a) + _SUB_PREFER[1:]:   # SEEK first: that's where the jobs come from
+        pick = pick or next(((i, t) for i, t in choices if re.search(pat, t, re.I)), None)
+    if not pick:
+        return None
+    try:
+        opts.nth(pick[0]).click()
+        page.wait_for_timeout(800)
+        return pick[1]
+    except Exception:
+        return None
 
 
 def _pick_from_dropdown(page, box, answer):
@@ -427,7 +486,8 @@ def _pick_from_dropdown(page, box, answer):
             if best:
                 opts.nth(best["i"]).click()
                 page.wait_for_timeout(800)
-                return best["text"]
+                sub = _pick_sub_option(page, [t["text"] for t in texts], answer)
+                return f"{best['text']} › {sub}" if sub else best["text"]
         except Exception:
             pass
     try:
